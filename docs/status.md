@@ -5,7 +5,7 @@ Last updated: 2026-12-23
 ## Current
 
 - Milestone: M0 — Bootstrap (done)
-- Task: M0 Task 2 — `just check` gate, doc sanity, CI, README (done)
+- Task: M1 Task 1 — Canonical JSON (done); next M1 Task 2 — model, media detection, payload and hash chain
 - Plan file: `docs/plans/2026-12-23-m0-bootstrap.md` (M0 complete); next:
   `docs/plans/2026-12-23-m1-core.md` Task 1 — Canonical JSON (not started)
 - Last commit: see `git log -1`
