@@ -1,0 +1,12 @@
+[package]
+name = "tenant-evidence-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "tenant-evidence"
+path = "src/main.rs"
