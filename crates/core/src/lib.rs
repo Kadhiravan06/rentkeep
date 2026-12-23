@@ -6,6 +6,7 @@ pub mod model;
 pub mod reminder;
 pub mod search;
 pub mod store;
+pub mod verify;
 
 pub use canonical::{canonical_json, CanonicalError};
 pub use chain::{

@@ -5,7 +5,7 @@ Last updated: 2026-12-23
 ## Current
 
 - Milestone: M0 — Bootstrap (done)
-- Task: M1 Task 6 — reminders CRUD (done); next M1 Task 7 — vault verification and tamper tests
+- Task: M1 Task 7 — vault verification and tamper tests (done); next M1 Task 8 — CLI MVP
 - Plan file: `docs/plans/2026-12-23-m0-bootstrap.md` (M0 complete); next:
   `docs/plans/2026-12-23-m1-core.md` Task 1 — Canonical JSON (not started)
 - Last commit: see `git log -1`
