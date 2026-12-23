@@ -3,6 +3,7 @@
 pub mod canonical;
 pub mod chain;
 pub mod model;
+pub mod store;
 
 pub use canonical::{canonical_json, CanonicalError};
 pub use chain::{
@@ -13,3 +14,4 @@ pub use model::{
     AddMedia, ChainError, Entry, EntryKind, MediaRef, NewEntry, Reminder, Room, VaultError,
     VerificationReport, VerifyFailure,
 };
+pub use store::Vault;
