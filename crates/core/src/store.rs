@@ -61,7 +61,7 @@ CREATE VIRTUAL TABLE entries_fts USING fts5(
 "#;
 
 pub struct Vault {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 fn configure(conn: &Connection) -> Result<(), VaultError> {
