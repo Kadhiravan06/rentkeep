@@ -1,4 +1,15 @@
 //! Shared domain, hash chain, storage and verification for tenant-evidence.
 
 pub mod canonical;
+pub mod chain;
+pub mod model;
+
 pub use canonical::{canonical_json, CanonicalError};
+pub use chain::{
+    detect_image_mime, entry_hash, from_hex_32, prepare_entry, to_hex, PreparedEntry,
+    GENESIS_PREV_HASH,
+};
+pub use model::{
+    AddMedia, ChainError, Entry, EntryKind, MediaRef, NewEntry, Reminder, Room, VaultError,
+    VerificationReport, VerifyFailure,
+};
