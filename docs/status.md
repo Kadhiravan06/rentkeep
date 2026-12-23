@@ -4,16 +4,21 @@ Last updated: 2026-12-23
 
 ## Current
 
-- Milestone: M0 — Bootstrap
-- Task: M0 Task 1 — Workspace skeleton (done); next M0 Task 2 — `just check` gate, doc sanity, CI, README
-- Plan file: `docs/plans/2026-12-23-m0-bootstrap.md`
-- Last commit: workspace skeleton commit (see `git log -1`)
-- Last verification: `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` → exit 0 (0 tests)
+- Milestone: M0 — Bootstrap (done)
+- Task: M0 Task 2 — `just check` gate, doc sanity, CI, README (done)
+- Plan file: `docs/plans/2026-12-23-m0-bootstrap.md` (M0 complete); next:
+  `docs/plans/2026-12-23-m1-core.md` Task 1 — Canonical JSON (not started)
+- Last commit: see `git log -1`
+- Last verification: fmt check, clippy `-D warnings`, `cargo test --workspace` all
+  exit 0; `./scripts/check-docs.sh` prints `docs ok`; failure mode on empty dir exits 1
+  with `missing or empty: AGENTS.md`
 
 ## Next action
 
-Execute M0 Task 2 from `docs/plans/2026-12-23-m0-bootstrap.md`. Note: `just` is not
-installed locally, so run the same commands directly; CI installs `just`.
+Execute M1 Task 1 from `docs/plans/2026-12-23-m1-core.md`. Note: `just` is not installed
+locally, so run the justfile commands directly (`cargo fmt --all -- --check`,
+`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
+`./scripts/check-docs.sh`); CI installs `just` and runs `just check`.
 
 ## Blockers
 
@@ -21,10 +26,9 @@ None.
 
 ## Completed
 
-- 2026-12-23: M0 Task 1 workspace skeleton (`crates/core`, `crates/evidence`,
-  `crates/cli`) builds with fmt/clippy/tests clean.
-- 2026-12-23: design, PRD, architecture, milestones, ADRs, agent entrypoints and plans
-  written and committed on branch `m0-m1-core`.
+- 2026-12-23: M0 complete — workspace crates, `justfile`, `scripts/check-docs.sh`,
+  CI workflow, README, designs/plans/ADRs/agent entrypoints committed on branch
+  `m0-m1-core`.
 - 2026-12-23: builder check on design held; decisions folded into docs — payload is
   authoritative with columns verified/read from payload; no divergence-detection state;
   rollback-journal single file + Android private-storage import/export; manifest
