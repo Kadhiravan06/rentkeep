@@ -4,21 +4,24 @@ Last updated: 2026-12-23
 
 ## Current
 
-- Milestone: M0 — Bootstrap (done)
-- Task: M1 Task 7 — vault verification and tamper tests (done); next M1 Task 8 — CLI MVP
-- Plan file: `docs/plans/2026-12-23-m0-bootstrap.md` (M0 complete); next:
-  `docs/plans/2026-12-23-m1-core.md` Task 1 — Canonical JSON (not started)
+- Milestone: M1 — Core + CLI (done); next M2 (not yet planned)
+- Task: M1 Task 8 — CLI `verify-vault` (done)
+- Plan file: `docs/plans/2026-12-23-m1-core.md` (M1 complete); next action: write
+  `docs/plans/2026-12-23-m2-*.md` after reading `docs/milestones.md` M2 and
+  `docs/architecture.md`
 - Last commit: see `git log -1`
-- Last verification: fmt check, clippy `-D warnings`, `cargo test --workspace` all
-  exit 0; `./scripts/check-docs.sh` prints `docs ok`; failure mode on empty dir exits 1
-  with `missing or empty: AGENTS.md`
+- Last verification: `cargo fmt --all -- --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings`, `cargo test --workspace` (34 core unit tests + 3 CLI
+  integration tests, all pass), `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M1 Task 1 from `docs/plans/2026-12-23-m1-core.md`. Note: `just` is not installed
-locally, so run the justfile commands directly (`cargo fmt --all -- --check`,
-`cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
-`./scripts/check-docs.sh`); CI installs `just` and runs `just check`.
+Write the M2 plan (see `docs/milestones.md` M2 acceptance criteria and
+`docs/architecture.md`). Then execute it task by task with TDD. Note: `just` is not
+installed locally, so run the justfile commands directly
+(`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`, `./scripts/check-docs.sh`); CI installs `just` and runs
+`just check`.
 
 ## Blockers
 
@@ -26,6 +29,12 @@ None.
 
 ## Completed
 
+- 2026-12-23: M1 complete — canonical JSON, domain model/media detection/payload
+  construction + pinned hash vector, single-file SQLite vault (rollback journal, single
+  writer) with rooms, transactional hash-chained append + content-addressed media, entry
+  reads + FTS5 search with sanitizer and rebuild, mutable reminders, full vault
+  verification (chain/columns/canonical payloads/media/head) with tamper tests, and
+  `tenant-evidence verify-vault` CLI with exit codes 0/1/2.
 - 2026-12-23: M0 complete — workspace crates, `justfile`, `scripts/check-docs.sh`,
   CI workflow, README, designs/plans/ADRs/agent entrypoints committed on branch
   `m0-m1-core`.

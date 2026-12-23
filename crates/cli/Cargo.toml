@@ -10,3 +10,11 @@ workspace = true
 [[bin]]
 name = "tenant-evidence"
 path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+tenant-evidence-core = { path = "../core" }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["bundled"] }
+tempfile = "3"
