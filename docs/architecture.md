@@ -95,6 +95,7 @@ pub struct PreparedEntry {
     pub payload: serde_json::Value,
     pub payload_bytes: Vec<u8>,
     pub media: Vec<MediaRef>,
+    pub media_bytes: Vec<Vec<u8>>, // aligned with media, for blob storage
 }
 
 pub fn canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, CanonicalError>;

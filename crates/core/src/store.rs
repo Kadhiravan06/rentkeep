@@ -1,6 +1,7 @@
 //! SQLite vault storage: schema, rooms, entries, media, reminders.
 
-use crate::model::{Room, VaultError};
+use crate::chain::{entry_hash, from_hex_32, prepare_entry, to_hex, GENESIS_PREV_HASH};
+use crate::model::{Entry, EntryKind, NewEntry, Room, VaultError};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -242,6 +243,127 @@ impl Vault {
             .execute("DELETE FROM rooms WHERE id=?1", params![room_id])?;
         Ok(())
     }
+
+    pub fn append_entry(&mut self, new: NewEntry) -> Result<Entry, VaultError> {
+        if new.title.trim().is_empty() {
+            return Err(VaultError::Validation("title must not be empty".into()));
+        }
+        let room_name: Option<String> = match &new.room_id {
+            Some(room_id) => Some(
+                self.conn
+                    .query_row(
+                        "SELECT name FROM rooms WHERE id=?1",
+                        params![room_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or_else(|| VaultError::RoomNotFound(room_id.clone()))?,
+            ),
+            None => None,
+        };
+        if let Some(supersedes_id) = &new.supersedes_id {
+            let exists: bool = self.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM entries WHERE id=?1)",
+                params![supersedes_id],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                return Err(VaultError::SupersedesNotFound(supersedes_id.clone()));
+            }
+        }
+
+        let id = uuid::Uuid::new_v4().to_string();
+        let prepared = prepare_entry(&new, room_name.as_deref(), &id)?;
+
+        let tx = self.conn.transaction()?;
+        let head_row: Option<String> = tx
+            .query_row("SELECT value FROM meta WHERE key='chain_head'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        let prev_hash = head_row
+            .as_deref()
+            .and_then(from_hex_32)
+            .ok_or(VaultError::InvalidHex)?;
+        let seq: i64 =
+            tx.query_row("SELECT COALESCE(MAX(seq), 0) + 1 FROM entries", [], |row| {
+                row.get(0)
+            })?;
+        let hash = entry_hash(&prev_hash, &prepared.payload_bytes);
+        let payload_json = String::from_utf8(prepared.payload_bytes.clone())
+            .map_err(|_| VaultError::Validation("payload was not valid UTF-8".into()))?;
+        let room_name_for_fts = room_name.clone().unwrap_or_default();
+
+        tx.execute(
+            "INSERT INTO entries(seq, id, kind, room_id, title, body, occurred_at, recorded_at, payload_json, prev_hash, entry_hash, supersedes_id)
+             VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                seq,
+                id,
+                new.kind.as_str(),
+                new.room_id,
+                new.title,
+                new.body,
+                new.occurred_at,
+                new.recorded_at,
+                payload_json,
+                &prev_hash[..],
+                &hash[..],
+                new.supersedes_id,
+            ],
+        )?;
+
+        for (media, bytes) in prepared.media.iter().zip(prepared.media_bytes.iter()) {
+            tx.execute(
+                "INSERT OR IGNORE INTO media_blobs(sha256, bytes) VALUES(?1, ?2)",
+                params![&media.sha256[..], &bytes[..]],
+            )?;
+            tx.execute(
+                "INSERT INTO entry_media(entry_id, sha256, mime, byte_len, filename, exif_captured_at)
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    id,
+                    &media.sha256[..],
+                    media.mime,
+                    media.byte_len as i64,
+                    media.filename,
+                    media.exif_captured_at,
+                ],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO entries_fts(entry_id, title, body, room_name) VALUES(?1, ?2, ?3, ?4)",
+            params![id, new.title, new.body, room_name_for_fts],
+        )?;
+        tx.execute(
+            "UPDATE meta SET value=?1 WHERE key='chain_head'",
+            params![to_hex(&hash)],
+        )?;
+        tx.commit()?;
+
+        Ok(Entry {
+            seq,
+            id,
+            payload_json: std::str::from_utf8(&prepared.payload_bytes)
+                .map_err(|_| VaultError::Validation("payload was not valid UTF-8".into()))?
+                .to_string(),
+            payload: prepared.payload,
+            prev_hash,
+            entry_hash: hash,
+            media: prepared.media,
+        })
+    }
+
+    pub fn get_media(&self, sha256: &[u8; 32]) -> Result<Vec<u8>, VaultError> {
+        self.conn
+            .query_row(
+                "SELECT bytes FROM media_blobs WHERE sha256=?1",
+                params![&sha256[..]],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(VaultError::MediaNotFound(*sha256))
+    }
 }
 
 #[cfg(test)]
@@ -315,5 +437,177 @@ mod tests {
             v.delete_room("missing"),
             Err(VaultError::RoomNotFound(_))
         ));
+    }
+
+    const JPEG_BYTES: [u8; 7] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+
+    fn new_entry(title: &str) -> NewEntry {
+        NewEntry {
+            kind: EntryKind::RepairRequest,
+            room_id: None,
+            title: title.to_string(),
+            body: "Kitchen tap drips".to_string(),
+            occurred_at: Some(1_798_000_000_000),
+            recorded_at: 1_798_038_043_000,
+            supersedes_id: None,
+            media: vec![],
+        }
+    }
+
+    fn open_vault() -> (tempfile::TempDir, std::path::PathBuf, Vault) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let v = Vault::create(&path, 1).unwrap();
+        (dir, path, v)
+    }
+
+    #[test]
+    fn append_chains_entries_and_updates_head() {
+        let (_dir, _path, mut v) = open_vault();
+        let e1 = v.append_entry(new_entry("Leaking tap")).unwrap();
+        let e2 = v.append_entry(new_entry("Broken oven")).unwrap();
+        assert_eq!(e1.seq, 1);
+        assert_eq!(e2.seq, 2);
+        assert_eq!(e1.prev_hash, GENESIS_PREV_HASH);
+        assert_eq!(e2.prev_hash, e1.entry_hash);
+        assert_eq!(v.chain_head_hex().unwrap(), to_hex(&e2.entry_hash));
+        assert!(uuid::Uuid::parse_str(&e1.id).is_ok());
+        assert_eq!(e1.payload["kind"], "repair_request");
+        assert_eq!(e1.payload["recorded_at"], 1_798_038_043_000i64);
+        let stored_json: String = v
+            .conn
+            .query_row("SELECT payload_json FROM entries WHERE seq=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            stored_json.as_bytes(),
+            crate::canonical_json(&e1.payload).unwrap().as_slice()
+        );
+    }
+
+    #[test]
+    fn append_snapshots_room_name_and_rejects_missing_room() {
+        let (_dir, _path, mut v) = open_vault();
+        let kitchen = v.add_room("Kitchen").unwrap();
+        let mut e = new_entry("Leaking tap");
+        e.room_id = Some(kitchen.id.clone());
+        let appended = v.append_entry(e.clone()).unwrap();
+        assert_eq!(appended.payload["room"], "Kitchen");
+        v.rename_room(&kitchen.id, "Kitchenette").unwrap();
+        let stored_json: String = v
+            .conn
+            .query_row("SELECT payload_json FROM entries WHERE seq=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        let stored: serde_json::Value = serde_json::from_str(&stored_json).unwrap();
+        assert_eq!(stored["room"], "Kitchen");
+        let room_id: Option<String> = v
+            .conn
+            .query_row("SELECT room_id FROM entries WHERE seq=1", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(room_id, Some(kitchen.id));
+        e.room_id = Some("missing".to_string());
+        assert!(matches!(
+            v.append_entry(e),
+            Err(VaultError::RoomNotFound(id)) if id == "missing"
+        ));
+    }
+
+    #[test]
+    fn append_stores_and_dedupes_media() {
+        let (_dir, _path, mut v) = open_vault();
+        let mut e1 = new_entry("Photo 1");
+        e1.media.push(crate::model::AddMedia {
+            bytes: JPEG_BYTES.to_vec(),
+            filename: Some("tap.jpg".to_string()),
+            exif_captured_at: Some(1_700_000_000_000),
+        });
+        let appended1 = v.append_entry(e1).unwrap();
+        let sha = appended1.media[0].sha256;
+        assert_eq!(
+            to_hex(&sha),
+            "474ebe266cd7f9ed28807fa3fdfe0c04cdb3cef9313cdda5c08b15910fcc8184"
+        );
+        assert_eq!(v.get_media(&sha).unwrap(), JPEG_BYTES);
+        let mut e2 = new_entry("Photo 2");
+        e2.media.push(crate::model::AddMedia {
+            bytes: JPEG_BYTES.to_vec(),
+            filename: None,
+            exif_captured_at: None,
+        });
+        v.append_entry(e2).unwrap();
+        let blobs: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM media_blobs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(blobs, 1);
+        assert_eq!(v.get_media(&sha).unwrap(), JPEG_BYTES);
+        assert!(matches!(
+            v.get_media(&[9u8; 32]),
+            Err(VaultError::MediaNotFound(h)) if h == [9u8; 32]
+        ));
+    }
+
+    #[test]
+    fn append_rejects_invalid_input_without_side_effects() {
+        let (_dir, _path, mut v) = open_vault();
+        let head = v.chain_head_hex().unwrap();
+        let bad_cases: Vec<NewEntry> = vec![
+            {
+                let mut e = new_entry("");
+                e.title = "   ".to_string();
+                e
+            },
+            {
+                let mut e = new_entry("x");
+                e.room_id = Some("missing".to_string());
+                e
+            },
+            {
+                let mut e = new_entry("x");
+                e.supersedes_id = Some("missing".to_string());
+                e
+            },
+            {
+                let mut e = new_entry("x");
+                e.media.push(crate::model::AddMedia {
+                    bytes: b"hello".to_vec(),
+                    filename: Some("notes.txt".to_string()),
+                    exif_captured_at: None,
+                });
+                e
+            },
+        ];
+        for bad in bad_cases {
+            assert!(v.append_entry(bad).is_err());
+        }
+        assert_eq!(v.chain_head_hex().unwrap(), head);
+        let entries: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))
+            .unwrap();
+        let blobs: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM media_blobs", [], |row| row.get(0))
+            .unwrap();
+        let fts: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((entries, blobs, fts), (0, 0, 0));
+    }
+
+    #[test]
+    fn append_accepts_valid_supersedes() {
+        let (_dir, _path, mut v) = open_vault();
+        let first = v.append_entry(new_entry("Leaking tap")).unwrap();
+        let mut second = new_entry("Repair update");
+        second.supersedes_id = Some(first.id.clone());
+        let appended = v.append_entry(second).unwrap();
+        assert_eq!(appended.payload["supersedes_id"], first.id);
     }
 }

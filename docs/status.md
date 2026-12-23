@@ -5,7 +5,7 @@ Last updated: 2026-12-23
 ## Current
 
 - Milestone: M0 — Bootstrap (done)
-- Task: M1 Task 3 — vault store open/create, schema, rooms (done); next M1 Task 4 — append entries and media
+- Task: M1 Task 4 — append entries and media in one transaction (done); next M1 Task 5 — entry reads, FTS5 search, rebuild
 - Plan file: `docs/plans/2026-12-23-m0-bootstrap.md` (M0 complete); next:
   `docs/plans/2026-12-23-m1-core.md` Task 1 — Canonical JSON (not started)
 - Last commit: see `git log -1`

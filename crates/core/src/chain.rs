@@ -13,6 +13,7 @@ pub struct PreparedEntry {
     pub payload: Value,
     pub payload_bytes: Vec<u8>,
     pub media: Vec<MediaRef>,
+    pub media_bytes: Vec<Vec<u8>>,
 }
 
 pub fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -65,6 +66,7 @@ pub fn prepare_entry(
     id: &str,
 ) -> Result<PreparedEntry, VaultError> {
     let mut media: Vec<MediaRef> = Vec::with_capacity(new.media.len());
+    let mut media_bytes: Vec<Vec<u8>> = Vec::with_capacity(new.media.len());
     for item in &new.media {
         let mime = detect_image_mime(&item.bytes).ok_or(VaultError::UnsupportedMedia)?;
         let sha256: [u8; 32] = Sha256::digest(&item.bytes).into();
@@ -75,9 +77,12 @@ pub fn prepare_entry(
             filename: item.filename.clone(),
             exif_captured_at: item.exif_captured_at,
         });
+        media_bytes.push(item.bytes.clone());
     }
-    media.sort_by_key(|m| to_hex(&m.sha256));
-    media.dedup_by_key(|m| m.sha256);
+    let mut pairs: Vec<(MediaRef, Vec<u8>)> = media.into_iter().zip(media_bytes).collect();
+    pairs.sort_by_key(|(m, _)| to_hex(&m.sha256));
+    pairs.dedup_by_key(|(m, _)| m.sha256);
+    let (media, media_bytes): (Vec<MediaRef>, Vec<Vec<u8>>) = pairs.into_iter().unzip();
 
     let media_json: Vec<Value> = media
         .iter()
@@ -107,6 +112,7 @@ pub fn prepare_entry(
         payload,
         payload_bytes,
         media,
+        media_bytes,
     })
 }
 
