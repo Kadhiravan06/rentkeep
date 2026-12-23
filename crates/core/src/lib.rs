@@ -3,6 +3,7 @@
 pub mod canonical;
 pub mod chain;
 pub mod model;
+pub mod search;
 pub mod store;
 
 pub use canonical::{canonical_json, CanonicalError};

@@ -1,7 +1,8 @@
 //! SQLite vault storage: schema, rooms, entries, media, reminders.
 
 use crate::chain::{entry_hash, from_hex_32, prepare_entry, to_hex};
-use crate::model::{Entry, NewEntry, Room, VaultError};
+use crate::model::{Entry, MediaRef, NewEntry, Room, VaultError};
+use crate::search::sanitize_fts_query;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -364,6 +365,137 @@ impl Vault {
             .optional()?
             .ok_or(VaultError::MediaNotFound(*sha256))
     }
+
+    fn load_entry(
+        &self,
+        seq: i64,
+        id: String,
+        payload_json: String,
+        prev_hash: Vec<u8>,
+        entry_hash: Vec<u8>,
+    ) -> Result<Entry, VaultError> {
+        let payload: serde_json::Value = serde_json::from_str(&payload_json)
+            .map_err(|e| VaultError::Validation(format!("invalid payload json: {e}")))?;
+        let mut media = Vec::new();
+        if let Some(items) = payload.get("media").and_then(|v| v.as_array()) {
+            for item in items {
+                let sha_hex = item
+                    .get("sha256")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| VaultError::Validation("media item missing sha256".into()))?;
+                let sha256 = from_hex_32(sha_hex).ok_or(VaultError::InvalidHex)?;
+                let mime = item
+                    .get("mime")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| VaultError::Validation("media item missing mime".into()))?
+                    .to_string();
+                let byte_len = item
+                    .get("byte_len")
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| VaultError::Validation("media item missing byte_len".into()))?;
+                let meta: Option<(Option<String>, Option<i64>)> = self
+                    .conn
+                    .query_row(
+                        "SELECT filename, exif_captured_at FROM entry_media WHERE entry_id=?1 AND sha256=?2",
+                        params![id, &sha256[..]],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let (filename, exif_captured_at) = meta.unwrap_or((None, None));
+                media.push(MediaRef {
+                    sha256,
+                    mime,
+                    byte_len,
+                    filename,
+                    exif_captured_at,
+                });
+            }
+        }
+        Ok(Entry {
+            seq,
+            id,
+            payload_json,
+            payload,
+            prev_hash: prev_hash
+                .as_slice()
+                .try_into()
+                .map_err(|_| VaultError::Validation("invalid prev_hash length".into()))?,
+            entry_hash: entry_hash
+                .as_slice()
+                .try_into()
+                .map_err(|_| VaultError::Validation("invalid entry_hash length".into()))?,
+            media,
+        })
+    }
+
+    fn query_entries(&self, sql: &str, param: Option<&str>) -> Result<Vec<Entry>, VaultError> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let map_row = |row: &rusqlite::Row<'_>| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Vec<u8>>(4)?,
+            ))
+        };
+        let raw: Vec<_> = match param {
+            Some(p) => stmt
+                .query_map(params![p], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+            None => stmt
+                .query_map([], map_row)?
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        let mut entries = Vec::with_capacity(raw.len());
+        for (seq, id, payload_json, prev_hash, entry_hash) in raw {
+            entries.push(self.load_entry(seq, id, payload_json, prev_hash, entry_hash)?);
+        }
+        Ok(entries)
+    }
+
+    pub fn entries(&self) -> Result<Vec<Entry>, VaultError> {
+        self.query_entries(
+            "SELECT seq, id, payload_json, prev_hash, entry_hash FROM entries ORDER BY seq",
+            None,
+        )
+    }
+
+    pub fn search_entries(&self, query: &str) -> Result<Vec<Entry>, VaultError> {
+        let sanitized = sanitize_fts_query(query);
+        if sanitized.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.query_entries(
+            "SELECT e.seq, e.id, e.payload_json, e.prev_hash, e.entry_hash
+             FROM entries_fts f JOIN entries e ON e.id = f.entry_id
+             WHERE entries_fts MATCH ?1 ORDER BY e.seq",
+            Some(&sanitized),
+        )
+    }
+
+    pub fn rebuild_search_index(&mut self) -> Result<(), VaultError> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM entries_fts", [])?;
+        let rows: Vec<(String, String)> = {
+            let mut stmt = tx.prepare("SELECT id, payload_json FROM entries ORDER BY seq")?;
+            let mapped = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            mapped.collect::<Result<Vec<_>, _>>()?
+        };
+        for (id, payload_json) in rows {
+            let payload: serde_json::Value = serde_json::from_str(&payload_json)
+                .map_err(|e| VaultError::Validation(format!("invalid payload json: {e}")))?;
+            let title = payload.get("title").and_then(|v| v.as_str()).unwrap_or("");
+            let body = payload.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            let room = payload.get("room").and_then(|v| v.as_str()).unwrap_or("");
+            tx.execute(
+                "INSERT INTO entries_fts(entry_id, title, body, room_name) VALUES(?1, ?2, ?3, ?4)",
+                params![id, title, body, room],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -610,5 +742,62 @@ mod tests {
         second.supersedes_id = Some(first.id.clone());
         let appended = v.append_entry(second).unwrap();
         assert_eq!(appended.payload["supersedes_id"], first.id);
+    }
+
+    #[test]
+    fn entries_round_trip_payloads_and_media_metadata() {
+        let (_dir, _path, mut v) = open_vault();
+        let mut e1 = new_entry("Quote \" and \n newline café 管理");
+        e1.body = "Body with\nnewline and \"quotes\"".to_string();
+        e1.media.push(crate::model::AddMedia {
+            bytes: JPEG_BYTES.to_vec(),
+            filename: Some("tap.jpg".to_string()),
+            exif_captured_at: Some(1_700_000_000_000),
+        });
+        let appended1 = v.append_entry(e1).unwrap();
+        v.append_entry(new_entry("Second entry")).unwrap();
+        let all = v.entries().unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].seq, 1);
+        assert_eq!(all[1].seq, 2);
+        assert_eq!(all[0].id, appended1.id);
+        assert_eq!(all[0].payload["title"], "Quote \" and \n newline café 管理");
+        assert_eq!(all[0].payload["body"], "Body with\nnewline and \"quotes\"");
+        assert_eq!(all[0].media.len(), 1);
+        assert_eq!(all[0].media[0].filename.as_deref(), Some("tap.jpg"));
+        assert_eq!(all[0].media[0].exif_captured_at, Some(1_700_000_000_000));
+    }
+
+    #[test]
+    fn search_finds_title_body_room_and_recovers_after_rebuild() {
+        let (_dir, _path, mut v) = open_vault();
+        let kitchen = v.add_room("Kitchen").unwrap();
+        let mut e1 = new_entry("Leaking tap");
+        e1.room_id = Some(kitchen.id.clone());
+        e1.body = "Kitchen tap drips".to_string();
+        let first = v.append_entry(e1).unwrap();
+        let mut e2 = new_entry("Broken oven");
+        e2.body = "Oven does not heat".to_string();
+        let second = v.append_entry(e2).unwrap();
+
+        let by_title = v.search_entries("Leaking").unwrap();
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].id, first.id);
+        let by_body = v.search_entries("heat").unwrap();
+        assert_eq!(by_body.len(), 1);
+        assert_eq!(by_body[0].id, second.id);
+        let by_room = v.search_entries("Kitchen").unwrap();
+        assert_eq!(by_room.len(), 1);
+        assert_eq!(by_room[0].id, first.id);
+        assert!(v.search_entries("   ").unwrap().is_empty());
+        assert!(v.search_entries("tap (").is_ok());
+
+        v.conn.execute("DELETE FROM entries_fts", []).unwrap();
+        assert!(v.search_entries("Leaking").unwrap().is_empty());
+        v.rebuild_search_index().unwrap();
+        let restored = v.search_entries("Leaking").unwrap();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, first.id);
+        assert_eq!(v.search_entries("Kitchen").unwrap().len(), 1);
     }
 }
