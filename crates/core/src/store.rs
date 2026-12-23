@@ -1,7 +1,7 @@
 //! SQLite vault storage: schema, rooms, entries, media, reminders.
 
-use crate::chain::{entry_hash, from_hex_32, prepare_entry, to_hex, GENESIS_PREV_HASH};
-use crate::model::{Entry, EntryKind, NewEntry, Room, VaultError};
+use crate::chain::{entry_hash, from_hex_32, prepare_entry, to_hex};
+use crate::model::{Entry, NewEntry, Room, VaultError};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
@@ -369,7 +369,8 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::VaultError;
+    use crate::chain::GENESIS_PREV_HASH;
+    use crate::model::{EntryKind, VaultError};
 
     #[test]
     fn create_initializes_meta_and_single_file() {
