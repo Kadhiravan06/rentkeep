@@ -5,19 +5,21 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 1 — core app-support additions (done); next Task 2 — app scaffold
+- Task: M2 Task 2 — desktop app scaffold (done); next Task 3 — session state machine
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 1 — `cargo fmt --all -- --check`, `cargo clippy
-  -p tenant-evidence-core --all-targets -- -D warnings`, `cargo test --workspace`
-  (51 core unit tests + 3 CLI integration tests, all pass), `./scripts/check-docs.sh`
-  → `docs ok`
+- Last verification: M2 Task 2 — `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (51 core unit
+  tests + 3 CLI integration tests, all pass), `npm --prefix apps/app run check`
+  (0 errors), `npm --prefix apps/app run test` (1 test passes), `npm --prefix
+  apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 2 (`docs/plans/2026-12-24-m2-desktop-app.md`): desktop app scaffold,
-frontend toolchain, just/CI wiring. Run `task-start` for Task 2 and work test-first.
+Execute M2 Task 3 (`docs/plans/2026-12-24-m2-desktop-app.md`): session state machine
+(open/create/verify, read-only gate, rooms, snapshot, Tauri commands). Run `task-start`
+for Task 3 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -30,6 +32,7 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 2 — Tauri 2 + Svelte 5/Vite/TS app scaffold, Vitest/svelte-check/build wiring, `just check` web-check, CI Node + `npm ci` + Tauri system libs, workspace member `tenant-evidence-app`. Frontend 1 test passes, Rust workspace compiles and tests pass.
 - 2026-12-24: M2 Task 1 — core `Entry.room_id` grouping metadata, `Vault::update_reminder`, and `read_exif_captured_at` (DateTimeOriginal only, UTC ms, strict date validation); ADR 0006 records M2 dependencies. Core suite 51 tests pass.
 - 2026-12-24: final whole-branch review fix pass — vault `open` no longer creates a
   missing file, new vaults are created `0600` with atomic schema init, and Review Focus

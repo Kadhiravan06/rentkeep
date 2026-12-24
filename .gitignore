@@ -1,4 +1,6 @@
 /target
 node_modules/
+apps/app/dist/
+apps/app/src-tauri/gen/
 .DS_Store
 *.swp
