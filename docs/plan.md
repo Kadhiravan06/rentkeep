@@ -9,9 +9,9 @@ after the previous one passes, from the same spec.
 
 | Milestone | Plan | Status |
 |---|---|---|
-| M0 Bootstrap | [`docs/plans/2026-12-23-m0-bootstrap.md`](plans/2026-12-23-m0-bootstrap.md) | ready to execute |
-| M1 Core + CLI | [`docs/plans/2026-12-23-m1-core.md`](plans/2026-12-23-m1-core.md) | ready after M0 |
-| M2 Desktop app | [`docs/plans/2026-12-24-m2-desktop-app.md`](plans/2026-12-24-m2-desktop-app.md) | in progress (executing) |
+| M0 Bootstrap | [`docs/plans/2026-12-23-m0-bootstrap.md`](plans/2026-12-23-m0-bootstrap.md) | complete |
+| M1 Core + CLI | [`docs/plans/2026-12-23-m1-core.md`](plans/2026-12-23-m1-core.md) | complete |
+| M2 Desktop app | [`docs/plans/2026-12-24-m2-desktop-app.md`](plans/2026-12-24-m2-desktop-app.md) | complete |
 | M3 Evidence pack | to be written before starting | pending |
 | M4 Android | to be written before starting | pending |
 | M5 Release | to be written before starting | pending |

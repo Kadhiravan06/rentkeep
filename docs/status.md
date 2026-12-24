@@ -4,26 +4,30 @@ Last updated: 2026-12-24
 
 ## Current
 
-- Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 9 — reminders and local notifications (done); next Task 10 — offline audit script, M2 docs/manual script, full gate
+- Milestone: M2 — Desktop app (complete)
+- Task: none (M2 Tasks 1–10 complete); next milestone plan to be written
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
-  `m2-desktop-app`)
+  `m2-desktop-app`, all complete)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 9 — `cargo fmt --all -- --check`, `cargo clippy
-  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass),
-  `npm --prefix apps/app run check` (0 errors/warnings), `npm --prefix apps/app run test`
-  (74 tests pass across 13 files), `npm --prefix apps/app run build`,
+- Last verification: M2 Task 10 full gate — `cargo fmt --all -- --check` clean;
+  `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
+  (0 errors/warnings); `npm --prefix apps/app run test` (74 tests pass across 13 files);
+  `npm --prefix apps/app run build` (succeeds); `cargo clippy --workspace --all-targets
+  -- -D warnings` clean; `cargo test --workspace` (24 app unit + 1 acceptance + 51 core
+  unit + 3 CLI tests pass); `cargo build -p tenant-evidence-app` succeeds;
   `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 10 (`docs/plans/2026-12-24-m2-desktop-app.md`): offline audit script, M2
-docs/manual test script, full gate. Run `task-start` for Task 10 and work test-first.
-Note: `just` is not installed locally, so run the justfile commands directly
-(`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
-`./scripts/check-offline.sh`, `./scripts/check-docs.sh`); CI installs Node, runs
-`npm ci`, installs just, and runs `just check`.
+Write the M3 (evidence pack) implementation plan from `docs/design.md`,
+`docs/architecture.md` (evidence pack format / PDF determinism / verify-pack) and
+`docs/milestones.md`, then execute it via `docs/status.md` and `docs/plan.md`.
+Note: M2 branch `m2-desktop-app` is not pushed and no remote exists; ask before any
+push/remote/merge. `just` is not installed locally, so run the justfile commands
+directly (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy
+--workspace --all-targets -- -D warnings`, `cargo test --workspace`, frontend
+`npm --prefix apps/app run check|test|build`, `./scripts/check-docs.sh`); CI installs
+Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Blockers
 
@@ -31,6 +35,11 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 10 — `scripts/check-offline.sh` source network audit wired into
+  `just check`; `docs/manual-test-m2.md` full desktop smoke/tamper script; architecture
+  app/UI section updated (command surface, read-only gate, EXIF/media policy, offline
+  CSP/audit, last-vault localStorage, reminders while running, entry `room_id`
+  semantics, M3 export gate); plan index/README/check-docs updated. Full gate passes.
 - 2026-12-24: M2 Task 9 — `reminders.ts` due computation; `notifications.ts`
   permission/dispatch with notified tracking and `NOTIFY_INTERVAL_MS`; `RemindersPanel`
   (create/edit/complete/delete, validation, entry link, read-only note/disabling, error

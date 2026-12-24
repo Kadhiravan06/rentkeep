@@ -43,6 +43,7 @@ crates/core/
   src/verify.rs            verify_vault over a store
   src/search.rs            FTS5 index build/rebuild/query
   src/reminder.rs          reminder CRUD
+  src/exif.rs              DateTimeOriginal hint reader (tag 0x9003 only)
 crates/evidence/
   src/lib.rs
   src/manifest.rs          manifest v1 build/parse/canonical bytes
@@ -52,8 +53,20 @@ crates/cli/
   src/main.rs              clap: verify-vault, verify-pack
 apps/app/
   src/                     Svelte 5 + TS UI
-  src-tauri/               Tauri 2 config, commands, capabilities
-docs/                      design, PRD, architecture, milestones, ADR, plans, status
+    lib/                   typed API wrappers, dialogs, filters, time, reminders,
+                           notifications, test fixtures
+    components/            VaultGate, VerificationBanner, Timeline, EntryDetail,
+                           AddEntryForm, RoomsPanel, SearchPanel, RemindersPanel
+  src-tauri/
+    src/                   error, views (camelCase IPC DTOs), session, media, lib
+    tests/acceptance.rs    backend acceptance flow
+    tauri.conf.json        CSP, connect-src limited to self/data/ipc
+    capabilities/          core, dialog and notification permissions only
+scripts/
+  check-docs.sh            required docs/ADR presence check
+  check-offline.sh         source audit for network APIs/URLs
+docs/                      design, PRD, architecture, milestones, ADR, plans, status,
+                           manual-test-m2.md
 ```
 
 ## Core types (indicative signatures)
@@ -212,28 +225,112 @@ it.
 
 ## App and UI
 
-- Tauri 2 app crate with Svelte 5 + Vite + TypeScript in `apps/app/src`.
-- Tauri commands expose: vault open/create/current info; room CRUD; append entry with
-  media; list/filter entries; media fetch; search; reminder CRUD; verify; export pack.
-- Verification state gates mutation: a failed `verify_vault` blocks append/export and
-  shows read-only mode with the first failing seq/reason; viewing and search still work.
-- File pickers/camera and notifications use Tauri plugins as needed; all local.
-- Android keeps the live vault in app-private storage and imports/exports copies via the
-  system picker/share sheet; desktop opens a vault at a user-chosen path.
-- Svelte stores hold current vault, timeline query state and verification report.
-- Desktop dev target Linux; Android uses the same app code with Tauri mobile project in
-  `apps/app/src-tauri/gen/android` (generated in M4).
+Implemented in M2 as a Tauri 2 app crate (`tenant-evidence-app`) with Svelte 5 runes +
+Vite + TypeScript in `apps/app/src`.
+
+### Command surface and session semantics
+
+- Backend state is `Mutex<Session>` in `apps/app/src-tauri/src/session.rs`: at most one
+  open vault plus the latest cached `VerificationReport`. It never holds more than one
+  vault and exposes no merge/divergence path.
+- Tauri commands (`#[tauri::command(async)]`, arguments camelCase on the JS side):
+  `create_vault(path)`, `open_vault(path)`, `close_vault()`, `verify_vault()`,
+  `add_room(name)`, `rename_room(roomId, newName)`, `delete_room(roomId)`,
+  `append_entry(input)`, `get_media(sha256)`, `inspect_media(paths)`,
+  `search_entries(query)`, `create_reminder(title, dueAt, entryId)`,
+  `update_reminder(id, title, dueAt, entryId)`, `complete_reminder(id, completedAt)`,
+  `delete_reminder(id)`.
+- DTOs in `views.rs` serialize camelCase: `VaultSnapshot { info, rooms, entries,
+  entriesError, reminders }`; `VaultInfo { path, vaultId, createdAt, entryCount,
+  chainHead, verification, readOnly }`; `EntryView`/`MediaView` derived from the
+  authoritative payload and media metadata (hashes lowercase hex); `ReminderView`, `RoomView`,
+  `VerificationView`, `MediaData` (data URL), `MediaDraft` (preview data URL).
+- `open_vault`/`create_vault` verify immediately; the report is cached in the session.
+  `append_entry` reads and validates media before mutation, appends atomically, then
+  re-verifies. Room/reminder mutations and `ensure_export_allowed` re-verify before
+  writing (`require_writable`).
+- **Read-only gate**: any verification failure (including tamper while the vault is
+  open, checked on every mutation) makes all append/room/reminder mutations return
+  `AppError::ReadOnly { seq, reason }` and blocks the export gate
+  (`ensure_export_allowed`, ready for M3). `verify_vault`, `snapshot`, `get_media` and
+  `search_entries` remain available in read-only mode; nothing is silently repaired. A
+  malformed payload returns `entriesError` and an empty entry list without crashing the
+  snapshot; rooms and reminders still load.
+- `Entry.room_id` is unhashed grouping metadata: `add_room`/`rename_room` do not alter
+  the hash chain; each payload keeps the room-name snapshot at entry time. Deleting an
+  in-use room is refused (`RoomInUse`).
+- `inspect_media(paths)` works without an open vault so the add-entry form can show
+  previews and EXIF hints before saving. It accepts only JPEG/PNG/WebP magic-byte
+  content, reports `mime`, `byteLen`, filename, optional EXIF hint and a data URL;
+  rejected files produce `InvalidMedia` with the path.
+
+### EXIF and media policy
+
+- Media bytes are stored unchanged in `media_blobs` (content-addressed by SHA-256,
+  deduplicated, immutable) and shown via `get_media` data URLs.
+- EXIF parsing (`crates/core/src/exif.rs`, called by `media.rs`) reads **only** tag
+  `0x9003` `DateTimeOriginal` from an EXIF IFD and validates strict calendar/calendar-time
+  fields. The value is interpreted as **UTC** and converted to Unix milliseconds for the
+  `exif_captured_at` display hint. It never changes bytes and ignores GPS, orientation
+  and all other tags.
+- The add-entry form prefills occurred-at from the first selected photo carrying an EXIF
+  hint only when occurred-at is empty, shows an editable note, and always submits the
+  user-visible occurred-at value.
+
+### UI state and offline behavior
+
+- `App.svelte` holds `snapshot`, `error`, `notice`, `busy`, `activeTab` (timeline, rooms,
+  search, reminders), `selectedEntry` and `addingEntry` as Svelte runes. Mutations flow
+  through `applyMutation`, update the snapshot, refresh the selected entry and re-verify
+  on failure; the window re-verifies on focus.
+- The last opened/created vault path is stored in webview `localStorage` under
+  `tenant-evidence:last-vault-path`. On mount the app auto-opens it; a missing/unreadable
+  last vault shows the gate error and removes the key without creating a file. Closing a
+  vault clears the key.
+- `VerificationBanner` shows a green passed count or a non-dismissible red failure alert
+  with failing seq, reason and read-only wording; the header exposes re-verify, close
+  vault and an export button disabled while read-only. In writable mode the M2 export
+  button only shows the M3 placeholder notice.
+- Timeline filters (room id, kind, case-insensitive text over title/body/room snapshot)
+  and search results are local; search uses core FTS5 with sanitized terms and works in
+  read-only mode. Entry detail loads photos asynchronously per media hash with per-photo
+  error states and reloads when the selected entry changes.
+- Reminders: UI CRUD via commands; while the app is running, an effect on snapshot
+  changes plus a `setInterval` every 30 seconds call `dispatchDueReminders` for
+  incomplete due reminders not yet notified in this session. Permission is requested only
+  when something is due; notifications are best-effort (`tenant-evidence reminder` /
+  reminder title). Notified ids are remembered in memory, cleared on reminder update or
+  delete. There is no background daemon; notifications fire only while running.
+- Dialogs use `@tauri-apps/plugin-dialog` (`open`/`save` with vault and photo filters).
+  The dialog and notification plugins plus core are the only capabilities in
+  `capabilities/default.json`.
+- **Offline**: no fetch/HTTP/WebSocket APIs appear in app source
+  (`scripts/check-offline.sh`); the CSP allows only self/data/inline styles and
+  `connect-src ipc: http://ipc.localhost` (dev adds local Vite localhost), so external
+  origins are blocked. There is no telemetry.
+- Android (M4) will keep the live vault in app-private storage and import/export copies
+  via the system picker/share sheet; desktop opens a vault at a user-chosen path.
 
 ## Testing strategy
 
 - Unit tests in `crates/core` for canonical JSON vectors, hash chain vectors,
-  verification detecting edit/delete/reorder/media swap, store transactions, search and
-  reminders.
+  verification detecting edit/delete/reorder/media swap, store transactions, search,
+  reminders and EXIF hint parsing.
+- App Rust tests (`apps/app/src-tauri/src/session.rs`, `views.rs`, `media.rs` and
+  `tests/acceptance.rs`) cover the session gate, tamper-while-open, malformed payload,
+  media import/EXIF/bytes-untouched, payload-derived views, read-only search/media and
+  reminders as well as the end-to-end backend acceptance flow.
+- Frontend Vitest + Testing Library tests cover API argument marshalling, verification
+  banner, vault gate, timeline filters, entry detail photo loading/errors, add-entry
+  EXIF prefill/validation, rooms/search panels, reminders, deployment notifications and
+  App tab wiring including read-only states.
 - Integration tests for CLI commands via `assert_cmd`-style invocation or calling library
   functions; evidence pack golden/round-trip tests including reproducibility (export
   twice, compare bytes) and tamper cases (modify entry, manifest, media → verify fails).
-- `just check`: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
-  warnings`, `cargo test --workspace`, plus doc/config checks.
+- `just check`: `cargo fmt --check`, `scripts/check-offline.sh`, web `check`/`test`/`build`,
+  `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and
+  `scripts/check-docs.sh`.
+- `docs/manual-test-m2.md` is the scripted desktop smoke/tamper walkthrough.
 - CI runs `just check` on Linux; Android/Windows builds added in later milestones.
 
 ## Dependencies
