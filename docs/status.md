@@ -5,21 +5,21 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 4 — session entries/media/exif (done); next Task 5 — search/reminders/export gate + acceptance test
+- Task: M2 Task 5 — search/reminders/export gate (done); next Task 6 — frontend foundation
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 4 — `cargo fmt --all -- --check`, `cargo clippy
+- Last verification: M2 Task 5 — `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, `cargo test --workspace` (51 core unit
-  tests + 18 app unit tests + 3 CLI integration tests, all pass), `npm --prefix apps/app
-  run check` (0 errors), `npm --prefix apps/app run test` (1 test passes), `npm
-  --prefix apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
+  tests + 24 app unit tests + 1 acceptance test + 3 CLI integration tests, all pass),
+  `npm --prefix apps/app run check` (0 errors), `npm --prefix apps/app run test` (1 test
+  passes), `npm --prefix apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 5 (`docs/plans/2026-12-24-m2-desktop-app.md`): session search, reminder
-CRUD, export gate and acceptance integration test. Run `task-start` for Task 5 and work
-test-first.
+Execute M2 Task 6 (`docs/plans/2026-12-24-m2-desktop-app.md`): frontend foundation
+(types/api/dialogs, vault gate, verification banner, vault header, last-vault restore).
+Run `task-start` for Task 6 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -32,6 +32,12 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 5 — `Session::search_entries` (read-only safe), reminder CRUD
+  commands with fail-closed verification gate, already-tested `ensure_export_allowed`
+  gate, Tauri commands and `tests/acceptance.rs` end-to-end backend flow (create/open,
+  entries/photos, search, reminders, tamper → read-only, all mutations + export gate
+  blocked, viewing/search/media still work, no silent repair). 24 app unit tests + 1
+  acceptance test pass.
 - 2026-12-24: M2 Task 4 — `media.rs` file inspection/validation/EXIF hint/data URLs,
   `NewEntryInput`/`MediaDraft`/`MediaData` DTOs, `Session::append_entry` (atomic media
   read + hash-chain append + re-verify), `Session::get_media` (readable read-only),

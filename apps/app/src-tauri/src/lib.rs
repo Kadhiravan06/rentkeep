@@ -6,7 +6,7 @@ pub mod session;
 pub mod views;
 
 use crate::session::{now_ms, Session};
-use crate::views::{MediaData, MediaDraft, NewEntryInput, VaultSnapshot};
+use crate::views::{EntryView, MediaData, MediaDraft, NewEntryInput, VaultSnapshot};
 use std::sync::{Mutex, MutexGuard};
 use tauri::State;
 
@@ -93,6 +93,60 @@ fn inspect_media(paths: Vec<String>) -> Result<Vec<MediaDraft>, String> {
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command(async)]
+fn search_entries(
+    state: State<'_, Mutex<Session>>,
+    query: String,
+) -> Result<Vec<EntryView>, String> {
+    let session = lock_session(&state)?;
+    session.search_entries(&query).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn create_reminder(
+    state: State<'_, Mutex<Session>>,
+    title: String,
+    due_at: i64,
+    entry_id: Option<String>,
+) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .create_reminder(&title, due_at, entry_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn update_reminder(
+    state: State<'_, Mutex<Session>>,
+    id: String,
+    title: String,
+    due_at: i64,
+    entry_id: Option<String>,
+) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .update_reminder(&id, &title, due_at, entry_id.as_deref())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn complete_reminder(
+    state: State<'_, Mutex<Session>>,
+    id: String,
+    completed_at: i64,
+) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .complete_reminder(&id, completed_at)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn delete_reminder(state: State<'_, Mutex<Session>>, id: String) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session.delete_reminder(&id).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -109,7 +163,12 @@ pub fn run() {
             delete_room,
             append_entry,
             get_media,
-            inspect_media
+            inspect_media,
+            search_entries,
+            create_reminder,
+            update_reminder,
+            complete_reminder,
+            delete_reminder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tenant-evidence");

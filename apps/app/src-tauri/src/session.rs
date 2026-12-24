@@ -212,6 +212,62 @@ impl Session {
     pub fn inspect_media(&self, paths: &[String]) -> Result<Vec<MediaDraft>, AppError> {
         paths.iter().map(|path| inspect_media_file(path)).collect()
     }
+
+    pub fn search_entries(&self, query: &str) -> Result<Vec<EntryView>, AppError> {
+        let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        let entries = open.vault.search_entries(query)?;
+        Ok(entries.into_iter().map(EntryView::from_entry).collect())
+    }
+
+    fn finish_mutation(&mut self) -> Result<VaultSnapshot, AppError> {
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        let report = open.vault.verify()?;
+        open.verification = report;
+        self.snapshot()
+    }
+
+    pub fn create_reminder(
+        &mut self,
+        title: &str,
+        due_at: i64,
+        entry_id: Option<&str>,
+    ) -> Result<VaultSnapshot, AppError> {
+        self.require_writable()?;
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        open.vault.create_reminder(title, due_at, entry_id)?;
+        self.finish_mutation()
+    }
+
+    pub fn update_reminder(
+        &mut self,
+        id: &str,
+        title: &str,
+        due_at: i64,
+        entry_id: Option<&str>,
+    ) -> Result<VaultSnapshot, AppError> {
+        self.require_writable()?;
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        open.vault.update_reminder(id, title, due_at, entry_id)?;
+        self.finish_mutation()
+    }
+
+    pub fn complete_reminder(
+        &mut self,
+        id: &str,
+        completed_at: i64,
+    ) -> Result<VaultSnapshot, AppError> {
+        self.require_writable()?;
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        open.vault.complete_reminder(id, completed_at)?;
+        self.finish_mutation()
+    }
+
+    pub fn delete_reminder(&mut self, id: &str) -> Result<VaultSnapshot, AppError> {
+        self.require_writable()?;
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        open.vault.delete_reminder(id)?;
+        self.finish_mutation()
+    }
 }
 
 #[cfg(test)]
@@ -770,5 +826,302 @@ mod tests {
             err.to_string(),
             "verification failed at entry 2: entry hash does not match payload; the vault is read-only"
         );
+    }
+
+    fn full_input(
+        kind: &str,
+        room_id: Option<String>,
+        title: &str,
+        body: &str,
+        supersedes_id: Option<String>,
+    ) -> NewEntryInput {
+        NewEntryInput {
+            kind: kind.to_string(),
+            room_id,
+            title: title.to_string(),
+            body: body.to_string(),
+            occurred_at: None,
+            supersedes_id,
+            media_paths: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn search_finds_entries_by_title_body_room_and_handles_blank() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session.add_room("Kitchen").unwrap();
+        let kitchen_id = snapshot.rooms[0].id.clone();
+        session
+            .append_entry(
+                full_input(
+                    "condition",
+                    Some(kitchen_id.clone()),
+                    "Leaking tap",
+                    "wall sink drips",
+                    None,
+                ),
+                2_000,
+            )
+            .unwrap();
+        session
+            .append_entry(
+                full_input(
+                    "repair_request",
+                    None,
+                    "Radiator cold",
+                    "wall heat pump noisy",
+                    None,
+                ),
+                3_000,
+            )
+            .unwrap();
+
+        let by_title = session.search_entries("Leaking").unwrap();
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].seq, 1);
+        assert_eq!(by_title[0].title, "Leaking tap");
+        assert_eq!(by_title[0].room_id.as_deref(), Some(kitchen_id.as_str()));
+
+        let by_body = session.search_entries("noisy").unwrap();
+        assert_eq!(by_body.len(), 1);
+        assert_eq!(by_body[0].seq, 2);
+
+        let by_room = session.search_entries("Kitchen").unwrap();
+        assert_eq!(by_room.len(), 1);
+        assert_eq!(by_room[0].seq, 1);
+
+        let ordered = session.search_entries("wall").unwrap();
+        assert_eq!(
+            ordered.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![1, 2]
+        );
+
+        assert!(session.search_entries("").unwrap().is_empty());
+        assert!(session.search_entries("   ").unwrap().is_empty());
+        assert!(session.search_entries("tap (").is_ok());
+    }
+
+    #[test]
+    fn search_works_when_read_only() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        session
+            .append_entry(
+                full_input("condition", None, "Kitchen tap", "drips", None),
+                2_000,
+            )
+            .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE meta SET value=?1 WHERE key='chain_head'",
+                rusqlite::params!["f".repeat(64)],
+            )
+            .unwrap();
+        }
+        let snapshot = session.verify_vault().unwrap();
+        assert!(snapshot.info.read_only);
+        let found = session.search_entries("Kitchen").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].seq, 1);
+        assert_eq!(found[0].title, "Kitchen tap");
+    }
+
+    #[test]
+    fn reminders_crud_through_session() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session
+            .append_entry(
+                full_input("condition", None, "Leaking tap", "drips", None),
+                2_000,
+            )
+            .unwrap();
+        let entry_id = snapshot.entries[0].id.clone();
+        let chain_head = snapshot.info.chain_head.clone();
+
+        let snapshot = session.create_reminder("Second", 2_000, None).unwrap();
+        assert_eq!(snapshot.reminders.len(), 1);
+        let second_id = snapshot.reminders[0].id.clone();
+        let snapshot = session.create_reminder("First", 1_000, None).unwrap();
+        assert_eq!(snapshot.reminders.len(), 2);
+        assert_eq!(snapshot.reminders[0].title, "First");
+        assert_eq!(snapshot.reminders[1].title, "Second");
+        let first_id = snapshot.reminders[0].id.clone();
+
+        let unicode_title = "Inspect \"A\"\n😀";
+        let snapshot = session
+            .update_reminder(&first_id, unicode_title, 5_000, Some(&entry_id))
+            .unwrap();
+        let updated = snapshot
+            .reminders
+            .iter()
+            .find(|r| r.id == first_id)
+            .unwrap();
+        assert_eq!(updated.title, unicode_title);
+        assert_eq!(updated.due_at, 5_000);
+        assert_eq!(updated.entry_id.as_deref(), Some(entry_id.as_str()));
+        assert_eq!(updated.completed_at, None);
+        assert_eq!(snapshot.reminders[0].id, second_id);
+
+        let snapshot = session.complete_reminder(&first_id, 5_500).unwrap();
+        let completed = snapshot
+            .reminders
+            .iter()
+            .find(|r| r.id == first_id)
+            .unwrap();
+        assert_eq!(completed.completed_at, Some(5_500));
+
+        assert!(matches!(
+            session.create_reminder("   ", 100, None),
+            Err(AppError::Vault(VaultError::Validation(_)))
+        ));
+        assert!(matches!(
+            session.update_reminder(&first_id, "  ", 100, None),
+            Err(AppError::Vault(VaultError::Validation(_)))
+        ));
+        assert!(matches!(
+            session.create_reminder("Missing link", 100, Some("missing")),
+            Err(AppError::Vault(VaultError::EntryNotFound(id))) if id == "missing"
+        ));
+        assert!(matches!(
+            session.update_reminder("missing", "Updated", 100, None),
+            Err(AppError::Vault(VaultError::EntryNotFound(id))) if id == "missing"
+        ));
+        assert!(matches!(
+            session.complete_reminder("missing", 100),
+            Err(AppError::Vault(VaultError::EntryNotFound(id))) if id == "missing"
+        ));
+        assert!(matches!(
+            session.delete_reminder("missing"),
+            Err(AppError::Vault(VaultError::EntryNotFound(id))) if id == "missing"
+        ));
+        assert_eq!(session.snapshot().unwrap().reminders.len(), 2);
+
+        let snapshot = session.delete_reminder(&second_id).unwrap();
+        assert_eq!(snapshot.reminders.len(), 1);
+        assert_eq!(snapshot.reminders[0].id, first_id);
+        assert_eq!(snapshot.info.chain_head, chain_head);
+        assert_eq!(snapshot.info.entry_count, 1);
+        assert!(snapshot.info.verification.ok);
+    }
+
+    #[test]
+    fn reminders_blocked_when_read_only() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session
+            .append_entry(
+                full_input("condition", None, "Leaking tap", "drips", None),
+                2_000,
+            )
+            .unwrap();
+        let entry_id = snapshot.entries[0].id.clone();
+        let snapshot = session
+            .create_reminder("Existing", 1_000, Some(&entry_id))
+            .unwrap();
+        let reminder_id = snapshot.reminders[0].id.clone();
+        let baseline_reminders = snapshot.reminders.clone();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE meta SET value=?1 WHERE key='chain_head'",
+                rusqlite::params!["f".repeat(64)],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            session.create_reminder("New", 2_000, None),
+            Err(AppError::ReadOnly { .. })
+        ));
+        assert!(matches!(
+            session.update_reminder(&reminder_id, "Changed", 3_000, None),
+            Err(AppError::ReadOnly { .. })
+        ));
+        assert!(matches!(
+            session.complete_reminder(&reminder_id, 4_000),
+            Err(AppError::ReadOnly { .. })
+        ));
+        assert!(matches!(
+            session.delete_reminder(&reminder_id),
+            Err(AppError::ReadOnly { .. })
+        ));
+        let snapshot = session.snapshot().unwrap();
+        assert!(snapshot.info.read_only);
+        assert_eq!(snapshot.reminders, baseline_reminders);
+    }
+
+    #[test]
+    fn ensure_export_allowed_reflects_verification() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        assert!(session.ensure_export_allowed().is_ok());
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE meta SET value=?1 WHERE key='chain_head'",
+                rusqlite::params!["f".repeat(64)],
+            )
+            .unwrap();
+        }
+        assert!(matches!(
+            session.ensure_export_allowed(),
+            Err(AppError::ReadOnly { seq: 0, .. })
+        ));
+        assert!(session.snapshot().unwrap().info.read_only);
+    }
+
+    #[test]
+    fn every_command_without_vault_returns_no_vault_open() {
+        let mut session = Session::new();
+        assert!(matches!(
+            session.append_entry(input("note", "X", vec![]), 1),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.search_entries("x"),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.create_reminder("t", 1, None),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.update_reminder("id", "t", 1, None),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.complete_reminder("id", 1),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.delete_reminder("id"),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.add_room("Kitchen"),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.rename_room("r", "x"),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(
+            session.delete_room("r"),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert!(matches!(session.verify_vault(), Err(AppError::NoVaultOpen)));
+        assert!(matches!(
+            session.ensure_export_allowed(),
+            Err(AppError::NoVaultOpen)
+        ));
+        session.close_vault();
+        assert!(session.inspect_media(&[]).unwrap().is_empty());
     }
 }
