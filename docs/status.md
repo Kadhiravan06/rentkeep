@@ -5,20 +5,19 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 7 — timeline, detail, add-entry (done); next Task 8 — rooms management and search panels
+- Task: M2 Task 8 — rooms and search (done); next Task 9 — reminders and local notifications
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 7 — `cargo fmt --all -- --check`, `cargo clippy
-  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass),
-  `npm --prefix apps/app run check` (0 errors/warnings), `npm --prefix apps/app run test`
-  (43 tests pass across 8 files), `npm --prefix apps/app run build`, `./scripts/check-docs.sh`
-  → `docs ok`
+- Last verification: M2 Task 8 — `npm --prefix apps/app run check` (0 errors/warnings),
+  `npm --prefix apps/app run test` (56 tests pass across 10 files), `npm --prefix apps/app
+  run build` (succeeds), `./scripts/check-docs.sh` → `docs ok`; Rust workspace unchanged
+  since Task 5 gates.
 
 ## Next action
 
-Execute M2 Task 8 (`docs/plans/2026-12-24-m2-desktop-app.md`): rooms management and search
-panels. Run `task-start` for Task 8 and work test-first.
+Execute M2 Task 9 (`docs/plans/2026-12-24-m2-desktop-app.md`): reminders panel and local
+notifications while running. Run `task-start` for Task 9 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -31,6 +30,11 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 8 — `RoomsPanel.svelte` (add/rename/delete rooms with
+  read-only-disabled controls, error handling keeping form state) and
+  `SearchPanel.svelte` (blank-query clear, results with kind/room/seq, `No results.`,
+  error alert); App wiring for Rooms/Search tabs and shared `EntryDetail` display
+  across tabs. 56 frontend tests pass; svelte-check 0 errors/warnings; build succeeds.
 - 2026-12-24: M2 Task 7 — `filters.ts`/`time.ts` helpers with tests; `Timeline.svelte`
   (room/kind/text filters, entry rows with seq/kind/title/room/time/photo count/short
   hash, read-only-gated Add entry); `EntryDetail.svelte` (payload fields, full hashes,

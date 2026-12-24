@@ -252,3 +252,93 @@ describe('App timeline and detail wiring', () => {
     });
   });
 });
+
+describe('App rooms and search wiring', () => {
+  const roomKitchen = { id: 'room-1', name: 'Kitchen', sortOrder: 0 };
+  const entry = {
+    seq: 1,
+    id: 'entry-1',
+    kind: 'condition',
+    title: 'Leaking tap',
+    body: 'Kitchen sink drips',
+    occurredAt: null,
+    recordedAt: 1_700_000_000_000,
+    room: 'Kitchen',
+    roomId: 'room-1',
+    supersedesId: null,
+    prevHash: '12'.repeat(32),
+    entryHash: 'ab'.repeat(32),
+    media: [],
+  };
+
+  it('shows rooms and adds a room through addRoom', async () => {
+    const path = '/tmp/rooms.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ rooms: [roomKitchen] }));
+    const addRoom = vi.mocked(api.addRoom);
+    addRoom.mockResolvedValue(
+      makeSnapshot({
+        rooms: [roomKitchen, { id: 'room-2', name: 'Bathroom', sortOrder: 1 }],
+      }),
+    );
+    render(App);
+    const roomsTab = await screen.findByRole('button', { name: 'Rooms' });
+    await fireEvent.click(roomsTab);
+    expect(await screen.findByText('Kitchen')).toBeTruthy();
+    const input = screen.getByLabelText('New room name') as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: 'Bathroom' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add room' }));
+    await waitFor(() => {
+      expect(addRoom).toHaveBeenCalledWith('Bathroom');
+    });
+    expect(await screen.findByText('Bathroom')).toBeTruthy();
+    expect(input.value).toBe('');
+  });
+
+  it('disables room mutations when read-only while search still works and opens detail', async () => {
+    const path = '/tmp/readonly-search.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+        rooms: [roomKitchen],
+        entries: [entry],
+      }),
+    );
+    const searchEntries = vi.mocked(api.searchEntries);
+    searchEntries.mockResolvedValue([entry]);
+    render(App);
+    await screen.findByRole('alert');
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Rooms' }));
+    const add = (await screen.findByRole('button', { name: 'Add room' })) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+    const rename = screen.getByRole('button', { name: 'Rename' }) as HTMLButtonElement;
+    expect(rename.disabled).toBe(true);
+    const del = screen.getByRole('button', { name: 'Delete' }) as HTMLButtonElement;
+    expect(del.disabled).toBe(true);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    const input = screen.getByLabelText('Search timeline') as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: 'tap' } });
+    const submit = screen.getAllByRole('button', { name: 'Search' });
+    await fireEvent.click(submit[submit.length - 1]);
+    await waitFor(() => {
+      expect(searchEntries).toHaveBeenCalledWith('tap');
+    });
+    const result = await screen.findByRole('button', {
+      name: /Leaking tap/,
+    });
+    await fireEvent.click(result);
+    expect(await screen.findByText('Kitchen sink drips')).toBeTruthy();
+    expect(screen.getByText('ab'.repeat(32))).toBeTruthy();
+  });
+});

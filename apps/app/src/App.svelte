@@ -8,6 +8,8 @@
   import Timeline from './components/Timeline.svelte';
   import EntryDetail from './components/EntryDetail.svelte';
   import AddEntryForm from './components/AddEntryForm.svelte';
+  import RoomsPanel from './components/RoomsPanel.svelte';
+  import SearchPanel from './components/SearchPanel.svelte';
   import type { EntryView, NewEntryInput, VaultSnapshot } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
@@ -139,6 +141,27 @@
     addingEntry = false;
   }
 
+  async function handleAddRoom(name: string): Promise<void> {
+    const ok = await applyMutation(() => api.addRoom(name));
+    if (!ok) {
+      throw new Error(error ?? 'Could not add room');
+    }
+  }
+
+  async function handleRenameRoom(id: string, name: string): Promise<void> {
+    const ok = await applyMutation(() => api.renameRoom(id, name));
+    if (!ok) {
+      throw new Error(error ?? 'Could not rename room');
+    }
+  }
+
+  async function handleDeleteRoom(id: string): Promise<void> {
+    const ok = await applyMutation(() => api.deleteRoom(id));
+    if (!ok) {
+      throw new Error(error ?? 'Could not delete room');
+    }
+  }
+
   async function handleFocus(): Promise<void> {
     if (!snapshot || busy) {
       return;
@@ -240,6 +263,9 @@
     </nav>
 
     <section class="tab-panel">
+      {#if selectedEntry}
+        <EntryDetail entry={selectedEntry} onclose={() => (selectedEntry = null)} />
+      {/if}
       {#if activeTab === 'timeline'}
         {#if addingEntry}
           <AddEntryForm
@@ -249,9 +275,6 @@
             onsubmit={handleAddEntry}
             oncancel={() => (addingEntry = false)}
           />
-        {/if}
-        {#if selectedEntry}
-          <EntryDetail entry={selectedEntry} onclose={() => (selectedEntry = null)} />
         {/if}
         {#if snapshot.entriesError}
           <p class="error" role="alert">{snapshot.entriesError}</p>
@@ -264,9 +287,18 @@
           onadd={() => (addingEntry = true)}
         />
       {:else if activeTab === 'rooms'}
-        <p class="placeholder">Rooms will appear here.</p>
+        <RoomsPanel
+          rooms={snapshot.rooms}
+          readOnly={snapshot.info.readOnly}
+          onadd={handleAddRoom}
+          onrename={handleRenameRoom}
+          ondelete={handleDeleteRoom}
+        />
       {:else if activeTab === 'search'}
-        <p class="placeholder">Search will appear here.</p>
+        <SearchPanel
+          onsearch={(query) => api.searchEntries(query)}
+          onselect={(entry) => (selectedEntry = entry)}
+        />
       {:else}
         <p class="placeholder">Reminders will appear here.</p>
       {/if}
