@@ -5,7 +5,10 @@
   import * as dialogs from './lib/dialogs';
   import VaultGate from './components/VaultGate.svelte';
   import VerificationBanner from './components/VerificationBanner.svelte';
-  import type { VaultSnapshot } from './lib/types';
+  import Timeline from './components/Timeline.svelte';
+  import EntryDetail from './components/EntryDetail.svelte';
+  import AddEntryForm from './components/AddEntryForm.svelte';
+  import type { EntryView, NewEntryInput, VaultSnapshot } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
 
@@ -14,9 +17,19 @@
   let notice = $state<string | null>(null);
   let busy = $state(false);
   let activeTab = $state<Tab>('timeline');
+  let selectedEntry = $state<EntryView | null>(null);
+  let addingEntry = $state(false);
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+  }
+
+  function syncSelection(): void {
+    if (!selectedEntry || !snapshot) {
+      return;
+    }
+    const updated = snapshot.entries.find((entry) => entry.id === selectedEntry?.id);
+    selectedEntry = updated ?? null;
   }
 
   async function openPath(path: string): Promise<void> {
@@ -26,6 +39,8 @@
       snapshot = await api.openVault(path);
       localStorage.setItem(LAST_VAULT_KEY, path);
       activeTab = 'timeline';
+      selectedEntry = null;
+      addingEntry = false;
     } catch (err) {
       error = messageOf(err);
       localStorage.removeItem(LAST_VAULT_KEY);
@@ -52,6 +67,8 @@
       snapshot = await api.createVault(path);
       localStorage.setItem(LAST_VAULT_KEY, path);
       activeTab = 'timeline';
+      selectedEntry = null;
+      addingEntry = false;
     } catch (err) {
       error = messageOf(err);
     } finally {
@@ -61,21 +78,25 @@
 
   async function applyMutation(
     action: () => Promise<VaultSnapshot>,
-  ): Promise<void> {
+  ): Promise<boolean> {
     busy = true;
     error = null;
     try {
       snapshot = await action();
       notice = null;
+      syncSelection();
+      return true;
     } catch (err) {
       error = messageOf(err);
       if (snapshot) {
         try {
           snapshot = await api.verifyVault();
+          syncSelection();
         } catch {
           // keep the previous snapshot; the error above is already shown
         }
       }
+      return false;
     } finally {
       busy = false;
     }
@@ -94,6 +115,8 @@
       snapshot = null;
       localStorage.removeItem(LAST_VAULT_KEY);
       activeTab = 'timeline';
+      selectedEntry = null;
+      addingEntry = false;
     } catch (err) {
       error = messageOf(err);
     } finally {
@@ -106,6 +129,14 @@
       return;
     }
     notice = 'Evidence pack export is implemented in M3.';
+  }
+
+  async function handleAddEntry(input: NewEntryInput): Promise<void> {
+    const ok = await applyMutation(() => api.appendEntry(input));
+    if (!ok) {
+      throw new Error(error ?? 'Could not save entry');
+    }
+    addingEntry = false;
   }
 
   async function handleFocus(): Promise<void> {
@@ -210,7 +241,28 @@
 
     <section class="tab-panel">
       {#if activeTab === 'timeline'}
-        <p class="placeholder">Timeline entries will appear here.</p>
+        {#if addingEntry}
+          <AddEntryForm
+            rooms={snapshot.rooms}
+            entries={snapshot.entries}
+            readOnly={snapshot.info.readOnly}
+            onsubmit={handleAddEntry}
+            oncancel={() => (addingEntry = false)}
+          />
+        {/if}
+        {#if selectedEntry}
+          <EntryDetail entry={selectedEntry} onclose={() => (selectedEntry = null)} />
+        {/if}
+        {#if snapshot.entriesError}
+          <p class="error" role="alert">{snapshot.entriesError}</p>
+        {/if}
+        <Timeline
+          entries={snapshot.entries}
+          rooms={snapshot.rooms}
+          readOnly={snapshot.info.readOnly}
+          onselect={(entry) => (selectedEntry = entry)}
+          onadd={() => (addingEntry = true)}
+        />
       {:else if activeTab === 'rooms'}
         <p class="placeholder">Rooms will appear here.</p>
       {:else if activeTab === 'search'}

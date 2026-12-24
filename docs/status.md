@@ -5,20 +5,20 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 6 — frontend foundation (done); next Task 7 — timeline, entry detail, add-entry form
+- Task: M2 Task 7 — timeline, detail, add-entry (done); next Task 8 — rooms management and search panels
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 6 — `npm --prefix apps/app run check` (0 errors/warnings),
-  `npm --prefix apps/app run test` (11 tests pass: api, VerificationBanner, App),
-  `npm --prefix apps/app run build` (succeeds), `./scripts/check-docs.sh` → `docs ok`;
-  Rust workspace unchanged since Task 5 gates.
+- Last verification: M2 Task 7 — `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass),
+  `npm --prefix apps/app run check` (0 errors/warnings), `npm --prefix apps/app run test`
+  (43 tests pass across 8 files), `npm --prefix apps/app run build`, `./scripts/check-docs.sh`
+  → `docs ok`
 
 ## Next action
 
-Execute M2 Task 7 (`docs/plans/2026-12-24-m2-desktop-app.md`): timeline with filters,
-entry detail with hashes/photos, add-entry form with photo picker/EXIF prefill. Run
-`task-start` for Task 7 and work test-first.
+Execute M2 Task 8 (`docs/plans/2026-12-24-m2-desktop-app.md`): rooms management and search
+panels. Run `task-start` for Task 8 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -31,6 +31,14 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 7 — `filters.ts`/`time.ts` helpers with tests; `Timeline.svelte`
+  (room/kind/text filters, entry rows with seq/kind/title/room/time/photo count/short
+  hash, read-only-gated Add entry); `EntryDetail.svelte` (payload fields, full hashes,
+  timestamps, supersedes, async photo loading with per-photo errors and reload on entry
+  change); `AddEntryForm.svelte` (kind/room/title/body/occurred_at/supersedes, photo
+  picker/inspect previews, EXIF capture-time prefill note, validation and error
+  handling); App timeline/detail/add-form wiring with selection refresh. 43 frontend
+  tests pass; svelte-check 0 errors/warnings; build succeeds.
 - 2026-12-24: M2 Task 6 — frontend foundation: TypeScript DTOs mirroring camelCase
   backend views, thin `invoke` API wrappers with Error normalization, dialog wrappers,
   `VaultGate` and `VerificationBanner` (Svelte 5 runes), App shell with vault

@@ -157,3 +157,98 @@ describe('App shell', () => {
     expect(exportButton.disabled).toBe(true);
   });
 });
+
+describe('App timeline and detail wiring', () => {
+  const entry = makeEntryFixture();
+
+  function makeEntryFixture() {
+    return {
+      seq: 1,
+      id: 'entry-1',
+      kind: 'condition',
+      title: 'Leaking tap',
+      body: 'Kitchen sink drips',
+      occurredAt: null,
+      recordedAt: 1_700_000_000_000,
+      room: 'Kitchen',
+      roomId: 'room-1',
+      supersedesId: null,
+      prevHash: '12'.repeat(32),
+      entryHash: 'ab'.repeat(32),
+      media: [],
+    };
+  }
+
+  it('shows timeline entries for a verified snapshot', async () => {
+    const path = '/tmp/timeline.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        entries: [entry],
+        rooms: [{ id: 'room-1', name: 'Kitchen', sortOrder: 0 }],
+      }),
+    );
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText('Leaking tap')).toBeTruthy();
+    });
+    const add = screen.getByRole('button', { name: 'Add entry' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(false);
+  });
+
+  it('still shows entries and disables Add entry for a read-only snapshot', async () => {
+    const path = '/tmp/tampered-timeline.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+        entries: [entry],
+      }),
+    );
+    render(App);
+    const banner = await screen.findByRole('alert');
+    expect(banner.textContent).toContain('Verification failed at entry 1');
+    expect(screen.getByText('Leaking tap')).toBeTruthy();
+    const add = screen.getByRole('button', { name: 'Add entry' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+  });
+
+  it('shows entry detail with hashes after clicking an entry', async () => {
+    const path = '/tmp/detail.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ entries: [entry] }));
+    render(App);
+    const row = await screen.findByRole('button', { name: /Leaking tap/ });
+    await fireEvent.click(row);
+    expect(await screen.findByText('ab'.repeat(32))).toBeTruthy();
+    expect(screen.getByText('12'.repeat(32))).toBeTruthy();
+    expect(screen.getByText('Kitchen sink drips')).toBeTruthy();
+    const close = screen.getByRole('button', { name: /close detail/i });
+    await fireEvent.click(close);
+    await waitFor(() => {
+      expect(screen.queryByText('Kitchen sink drips')).toBeNull();
+    });
+  });
+
+  it('opens the add-entry form from the timeline and closes it on cancel', async () => {
+    const path = '/tmp/add.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ entries: [entry] }));
+    render(App);
+    const add = await screen.findByRole('button', { name: 'Add entry' });
+    await fireEvent.click(add);
+    expect(await screen.findByRole('button', { name: 'Save entry' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: 'Save entry' })).toBeNull();
+    });
+  });
+});

@@ -1,5 +1,6 @@
 import type {
   EntryView,
+  MediaView,
   ReminderView,
   RoomView,
   VaultInfo,
@@ -27,6 +28,17 @@ export function makeRoom(overrides: Partial<RoomView> = {}): RoomView {
     id: 'room-1',
     name: 'Kitchen',
     sortOrder: 0,
+    ...overrides,
+  };
+}
+
+export function makeMedia(overrides: Partial<MediaView> = {}): MediaView {
+  return {
+    sha256: '11'.repeat(32),
+    mime: 'image/jpeg',
+    byteLen: 7,
+    filename: 'photo.jpg',
+    exifCapturedAt: null,
     ...overrides,
   };
 }

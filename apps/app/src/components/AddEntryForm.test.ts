@@ -1,0 +1,237 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../lib/dialogs', () => ({ pickMediaPaths: vi.fn() }));
+vi.mock('../lib/api', () => ({ inspectMedia: vi.fn() }));
+
+import { inspectMedia } from '../lib/api';
+import { pickMediaPaths } from '../lib/dialogs';
+import AddEntryForm from './AddEntryForm.svelte';
+import { makeEntry, makeRoom } from '../lib/test-fixtures';
+import { datetimeLocalToMs, msToDatetimeLocal } from '../lib/time';
+import type { MediaDraft } from '../lib/types';
+
+const mockPick = vi.mocked(pickMediaPaths);
+const mockInspect = vi.mocked(inspectMedia);
+
+const rooms = [makeRoom({ id: 'room-1', name: 'Kitchen' })];
+const entries = [makeEntry({ id: 'entry-prior', seq: 1, title: 'Move-in' })];
+const EXIF_MS = 1_798_103_130_000;
+
+function draft(overrides: Partial<MediaDraft> = {}): MediaDraft {
+  return {
+    path: '/tmp/p.jpg',
+    filename: 'p.jpg',
+    mime: 'image/jpeg',
+    byteLen: 7,
+    exifCapturedAt: null,
+    previewDataUrl: 'data:image/jpeg;base64,AAA',
+    ...overrides,
+  };
+}
+
+beforeEach(() => {
+  vi.resetAllMocks();
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe('AddEntryForm', () => {
+  it('picks photos, prefills EXIF capture time and submits the exact input', async () => {
+    mockPick.mockResolvedValue(['/tmp/p.jpg', '/tmp/q.png']);
+    mockInspect.mockResolvedValue([
+      draft(),
+      draft({
+        path: '/tmp/q.png',
+        filename: 'q.png',
+        mime: 'image/png',
+        byteLen: 1536,
+        exifCapturedAt: EXIF_MS,
+        previewDataUrl: 'data:image/png;base64,BBB',
+      }),
+    ]);
+    const onsubmit = vi.fn().mockResolvedValue(undefined);
+    render(AddEntryForm, {
+      props: { rooms, entries, readOnly: false, onsubmit, oncancel: vi.fn() },
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('p.jpg');
+    expect(screen.getByText('q.png')).toBeTruthy();
+    expect(screen.getByText(/1.5 KB/)).toBeTruthy();
+    expect(screen.getByAltText('p.jpg')).toBeTruthy();
+    expect(screen.getByAltText('q.png')).toBeTruthy();
+
+    const occurredInput = screen.getByLabelText('Occurred at') as HTMLInputElement;
+    expect(occurredInput.value).toBe(msToDatetimeLocal(EXIF_MS));
+    expect(
+      screen.getByText('Capture time prefilled from photo EXIF; edit if needed.'),
+    ).toBeTruthy();
+    expect(mockPick).toHaveBeenCalledTimes(1);
+    expect(mockInspect).toHaveBeenCalledWith(['/tmp/p.jpg', '/tmp/q.png']);
+
+    const customOccurred = '2026-12-24T09:05';
+    await fireEvent.input(occurredInput, { target: { value: customOccurred } });
+
+    const kindSelect = screen.getByLabelText('Kind') as HTMLSelectElement;
+    await fireEvent.change(kindSelect, { target: { value: 'repair_request' } });
+    const roomSelect = screen.getByLabelText('Room') as HTMLSelectElement;
+    await fireEvent.change(roomSelect, { target: { value: 'room-1' } });
+    const supersedesSelect = screen.getByLabelText('Supersedes') as HTMLSelectElement;
+    await fireEvent.change(supersedesSelect, { target: { value: 'entry-prior' } });
+    const titleInput = screen.getByLabelText('Title') as HTMLInputElement;
+    await fireEvent.input(titleInput, { target: { value: 'Fix tap' } });
+    const bodyInput = screen.getByLabelText('Body') as HTMLTextAreaElement;
+    await fireEvent.input(bodyInput, { target: { value: 'Kitchen sink' } });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    await waitFor(() => {
+      expect(onsubmit).toHaveBeenCalledTimes(1);
+    });
+    expect(onsubmit.mock.calls[0][0]).toEqual({
+      kind: 'repair_request',
+      roomId: 'room-1',
+      title: 'Fix tap',
+      body: 'Kitchen sink',
+      occurredAt: datetimeLocalToMs(customOccurred),
+      supersedesId: 'entry-prior',
+      mediaPaths: ['/tmp/p.jpg', '/tmp/q.png'],
+    });
+  });
+
+  it('lets the user remove a selected photo', async () => {
+    mockPick.mockResolvedValue(['/tmp/p.jpg']);
+    mockInspect.mockResolvedValue([draft()]);
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('p.jpg');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove p.jpg' }));
+    expect(screen.queryByText('p.jpg')).toBeNull();
+  });
+
+  it('disables Add photos and Save entry when read-only', () => {
+    render(AddEntryForm, {
+      props: {
+        rooms,
+        entries,
+        readOnly: true,
+        onsubmit: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    });
+    const addPhotos = screen.getByRole('button', {
+      name: 'Add photos',
+    }) as HTMLButtonElement;
+    const save = screen.getByRole('button', { name: 'Save entry' }) as HTMLButtonElement;
+    expect(addPhotos.disabled).toBe(true);
+    expect(save.disabled).toBe(true);
+  });
+
+  it('blocks submit when title is blank', async () => {
+    const onsubmit = vi.fn();
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit,
+        oncancel: vi.fn(),
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    expect(await screen.findByText(/Title is required/)).toBeTruthy();
+    expect(onsubmit).not.toHaveBeenCalled();
+  });
+
+  it('blocks submit when occurred at is invalid', async () => {
+    const onsubmit = vi.fn();
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit,
+        oncancel: vi.fn(),
+      },
+    });
+    const titleInput = screen.getByLabelText('Title') as HTMLInputElement;
+    await fireEvent.input(titleInput, { target: { value: 'Valid title' } });
+    const occurredInput = screen.getByLabelText('Occurred at') as HTMLInputElement;
+    occurredInput.type = 'text';
+    await fireEvent.input(occurredInput, {
+      target: { value: '2026-02-31T10:00' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    expect(await screen.findByText(/Occurred at is not a valid date/i)).toBeTruthy();
+    expect(onsubmit).not.toHaveBeenCalled();
+  });
+
+  it('shows an error when photo inspection rejects', async () => {
+    mockPick.mockResolvedValue(['/tmp/bad.jpg']);
+    mockInspect.mockRejectedValue(new Error('unsupported media type'));
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    expect(await screen.findByText(/unsupported media type/)).toBeTruthy();
+  });
+
+  it('shows the rejection from onsubmit and allows retry', async () => {
+    const onsubmit = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('vault is read-only'))
+      .mockResolvedValueOnce(undefined);
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit,
+        oncancel: vi.fn(),
+      },
+    });
+    const titleInput = screen.getByLabelText('Title') as HTMLInputElement;
+    await fireEvent.input(titleInput, { target: { value: 'Retry me' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    expect(await screen.findByText('vault is read-only')).toBeTruthy();
+    const save = screen.getByRole('button', {
+      name: 'Save entry',
+    }) as HTMLButtonElement;
+    expect(save.disabled).toBe(false);
+    await fireEvent.click(save);
+    await waitFor(() => {
+      expect(onsubmit).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it('calls oncancel when Cancel is clicked', async () => {
+    const oncancel = vi.fn();
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        onsubmit: vi.fn(),
+        oncancel,
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(oncancel).toHaveBeenCalledTimes(1);
+  });
+});
