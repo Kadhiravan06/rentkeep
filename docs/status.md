@@ -5,21 +5,20 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 5 — search/reminders/export gate (done); next Task 6 — frontend foundation
+- Task: M2 Task 6 — frontend foundation (done); next Task 7 — timeline, entry detail, add-entry form
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 5 — `cargo fmt --all -- --check`, `cargo clippy
-  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (51 core unit
-  tests + 24 app unit tests + 1 acceptance test + 3 CLI integration tests, all pass),
-  `npm --prefix apps/app run check` (0 errors), `npm --prefix apps/app run test` (1 test
-  passes), `npm --prefix apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
+- Last verification: M2 Task 6 — `npm --prefix apps/app run check` (0 errors/warnings),
+  `npm --prefix apps/app run test` (11 tests pass: api, VerificationBanner, App),
+  `npm --prefix apps/app run build` (succeeds), `./scripts/check-docs.sh` → `docs ok`;
+  Rust workspace unchanged since Task 5 gates.
 
 ## Next action
 
-Execute M2 Task 6 (`docs/plans/2026-12-24-m2-desktop-app.md`): frontend foundation
-(types/api/dialogs, vault gate, verification banner, vault header, last-vault restore).
-Run `task-start` for Task 6 and work test-first.
+Execute M2 Task 7 (`docs/plans/2026-12-24-m2-desktop-app.md`): timeline with filters,
+entry detail with hashes/photos, add-entry form with photo picker/EXIF prefill. Run
+`task-start` for Task 7 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -32,6 +31,12 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 6 — frontend foundation: TypeScript DTOs mirroring camelCase
+  backend views, thin `invoke` API wrappers with Error normalization, dialog wrappers,
+  `VaultGate` and `VerificationBanner` (Svelte 5 runes), App shell with vault
+  create/open/close, last-vault restore on mount, focus re-verification, vault header
+  with full hashes, read-only-gated export placeholder, tab nav. 11 frontend tests
+  pass; svelte-check 0 errors/warnings; build succeeds.
 - 2026-12-24: M2 Task 5 — `Session::search_entries` (read-only safe), reminder CRUD
   commands with fail-closed verification gate, already-tested `ensure_export_allowed`
   gate, Tauri commands and `tests/acceptance.rs` end-to-end backend flow (create/open,

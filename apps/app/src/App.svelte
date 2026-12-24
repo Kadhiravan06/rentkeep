@@ -1,7 +1,223 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { LAST_VAULT_KEY } from './lib/api';
+  import * as api from './lib/api';
+  import * as dialogs from './lib/dialogs';
+  import VaultGate from './components/VaultGate.svelte';
+  import VerificationBanner from './components/VerificationBanner.svelte';
+  import type { VaultSnapshot } from './lib/types';
+
+  type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
+
+  let snapshot = $state<VaultSnapshot | null>(null);
+  let error = $state<string | null>(null);
+  let notice = $state<string | null>(null);
+  let busy = $state(false);
+  let activeTab = $state<Tab>('timeline');
+
+  function messageOf(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  async function openPath(path: string): Promise<void> {
+    busy = true;
+    error = null;
+    try {
+      snapshot = await api.openVault(path);
+      localStorage.setItem(LAST_VAULT_KEY, path);
+      activeTab = 'timeline';
+    } catch (err) {
+      error = messageOf(err);
+      localStorage.removeItem(LAST_VAULT_KEY);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleOpen(): Promise<void> {
+    const path = await dialogs.pickVaultToOpen();
+    if (path) {
+      await openPath(path);
+    }
+  }
+
+  async function handleCreate(): Promise<void> {
+    const path = await dialogs.pickVaultToCreate();
+    if (!path) {
+      return;
+    }
+    busy = true;
+    error = null;
+    try {
+      snapshot = await api.createVault(path);
+      localStorage.setItem(LAST_VAULT_KEY, path);
+      activeTab = 'timeline';
+    } catch (err) {
+      error = messageOf(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function applyMutation(
+    action: () => Promise<VaultSnapshot>,
+  ): Promise<void> {
+    busy = true;
+    error = null;
+    try {
+      snapshot = await action();
+      notice = null;
+    } catch (err) {
+      error = messageOf(err);
+      if (snapshot) {
+        try {
+          snapshot = await api.verifyVault();
+        } catch {
+          // keep the previous snapshot; the error above is already shown
+        }
+      }
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleRecheck(): Promise<void> {
+    await applyMutation(() => api.verifyVault());
+  }
+
+  async function handleClose(): Promise<void> {
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      await api.closeVault();
+      snapshot = null;
+      localStorage.removeItem(LAST_VAULT_KEY);
+      activeTab = 'timeline';
+    } catch (err) {
+      error = messageOf(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function handleExport(): void {
+    if (snapshot?.info.readOnly) {
+      return;
+    }
+    notice = 'Evidence pack export is implemented in M3.';
+  }
+
+  async function handleFocus(): Promise<void> {
+    if (!snapshot || busy) {
+      return;
+    }
+    await applyMutation(() => api.verifyVault());
+  }
+
+  onMount(async () => {
+    const lastPath = localStorage.getItem(LAST_VAULT_KEY);
+    if (lastPath) {
+      await openPath(lastPath);
+    }
+  });
+
+  const tabs: { id: Tab; label: string }[] = [
+    { id: 'timeline', label: 'Timeline' },
+    { id: 'rooms', label: 'Rooms' },
+    { id: 'search', label: 'Search' },
+    { id: 'reminders', label: 'Reminders' },
+  ];
 </script>
 
+<svelte:window onfocus={() => handleFocus()} />
+
 <main>
-  <h1>tenant-evidence</h1>
-  <p>A local-first tamper-evident evidence record for renters. This is not legal advice.</p>
+  {#if !snapshot}
+    <VaultGate
+      {busy}
+      {error}
+      onopen={() => handleOpen()}
+      oncreate={() => handleCreate()}
+    />
+  {:else}
+    <header class="vault-header">
+      <div>
+        <h1>tenant-evidence</h1>
+        <p class="tagline">Local tamper-evident evidence record — not legal advice.</p>
+      </div>
+      <div class="vault-meta">
+        <dl>
+          <div>
+            <dt>Vault file</dt>
+            <dd><span class="path">{snapshot.info.path}</span></dd>
+          </div>
+          <div>
+            <dt>Vault id</dt>
+            <dd>{snapshot.info.vaultId}</dd>
+          </div>
+          <div>
+            <dt>Entries</dt>
+            <dd>{snapshot.info.entryCount}</dd>
+          </div>
+          <div>
+            <dt>Chain head</dt>
+            <dd><code class="hash">{snapshot.info.chainHead}</code></dd>
+          </div>
+        </dl>
+        <div class="vault-actions">
+          <button type="button" onclick={() => handleRecheck()} disabled={busy}>
+            Re-verify
+          </button>
+          <button
+            type="button"
+            onclick={() => handleExport()}
+            disabled={snapshot.info.readOnly}
+          >
+            Export full evidence pack
+          </button>
+          <button type="button" onclick={() => handleClose()} disabled={busy}>
+            Close vault
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <VerificationBanner
+      verification={snapshot.info.verification}
+      onrecheck={() => handleRecheck()}
+    />
+
+    {#if notice}
+      <p class="notice" role="status">{notice}</p>
+    {/if}
+    {#if error}
+      <div class="error" role="alert">{error}</div>
+    {/if}
+
+    <nav class="tabs" aria-label="Vault sections">
+      {#each tabs as tab}
+        <button
+          type="button"
+          class={activeTab === tab.id ? 'active' : ''}
+          aria-pressed={activeTab === tab.id}
+          onclick={() => (activeTab = tab.id)}
+        >
+          {tab.label}
+        </button>
+      {/each}
+    </nav>
+
+    <section class="tab-panel">
+      {#if activeTab === 'timeline'}
+        <p class="placeholder">Timeline entries will appear here.</p>
+      {:else if activeTab === 'rooms'}
+        <p class="placeholder">Rooms will appear here.</p>
+      {:else if activeTab === 'search'}
+        <p class="placeholder">Search will appear here.</p>
+      {:else}
+        <p class="placeholder">Reminders will appear here.</p>
+      {/if}
+    </section>
+  {/if}
 </main>

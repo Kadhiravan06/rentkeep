@@ -1,0 +1,92 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  EntryView,
+  MediaData,
+  MediaDraft,
+  NewEntryInput,
+  VaultSnapshot,
+} from './types';
+
+export const LAST_VAULT_KEY = 'tenant-evidence:last-vault-path';
+
+async function call<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return args === undefined
+      ? await invoke<T>(command)
+      : await invoke<T>(command, args);
+  } catch (err) {
+    throw new Error(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export function createVault(path: string): Promise<VaultSnapshot> {
+  return call('create_vault', { path });
+}
+
+export function openVault(path: string): Promise<VaultSnapshot> {
+  return call('open_vault', { path });
+}
+
+export function closeVault(): Promise<void> {
+  return call('close_vault');
+}
+
+export function verifyVault(): Promise<VaultSnapshot> {
+  return call('verify_vault');
+}
+
+export function addRoom(name: string): Promise<VaultSnapshot> {
+  return call('add_room', { name });
+}
+
+export function renameRoom(roomId: string, newName: string): Promise<VaultSnapshot> {
+  return call('rename_room', { roomId, newName });
+}
+
+export function deleteRoom(roomId: string): Promise<VaultSnapshot> {
+  return call('delete_room', { roomId });
+}
+
+export function appendEntry(input: NewEntryInput): Promise<VaultSnapshot> {
+  return call('append_entry', { input });
+}
+
+export function getMedia(sha256: string): Promise<MediaData> {
+  return call('get_media', { sha256 });
+}
+
+export function inspectMedia(paths: string[]): Promise<MediaDraft[]> {
+  return call('inspect_media', { paths });
+}
+
+export function searchEntries(query: string): Promise<EntryView[]> {
+  return call('search_entries', { query });
+}
+
+export function createReminder(
+  title: string,
+  dueAt: number,
+  entryId: string | null,
+): Promise<VaultSnapshot> {
+  return call('create_reminder', { title, dueAt, entryId });
+}
+
+export function updateReminder(
+  id: string,
+  title: string,
+  dueAt: number,
+  entryId: string | null,
+): Promise<VaultSnapshot> {
+  return call('update_reminder', { id, title, dueAt, entryId });
+}
+
+export function completeReminder(
+  id: string,
+  completedAt: number,
+): Promise<VaultSnapshot> {
+  return call('complete_reminder', { id, completedAt });
+}
+
+export function deleteReminder(id: string): Promise<VaultSnapshot> {
+  return call('delete_reminder', { id });
+}

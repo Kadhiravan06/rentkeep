@@ -1,6 +1,48 @@
-import { render, screen } from '@testing-library/svelte';
-import { describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
+
+vi.mock('./lib/api', () => ({
+  LAST_VAULT_KEY: 'tenant-evidence:last-vault-path',
+  createVault: vi.fn(),
+  openVault: vi.fn(),
+  closeVault: vi.fn(),
+  verifyVault: vi.fn(),
+  addRoom: vi.fn(),
+  renameRoom: vi.fn(),
+  deleteRoom: vi.fn(),
+  appendEntry: vi.fn(),
+  getMedia: vi.fn(),
+  inspectMedia: vi.fn(),
+  searchEntries: vi.fn(),
+  createReminder: vi.fn(),
+  updateReminder: vi.fn(),
+  completeReminder: vi.fn(),
+  deleteReminder: vi.fn(),
+}));
+
+vi.mock('./lib/dialogs', () => ({
+  pickVaultToOpen: vi.fn(),
+  pickVaultToCreate: vi.fn(),
+  pickMediaPaths: vi.fn(),
+}));
+
+import * as api from './lib/api';
+import * as dialogs from './lib/dialogs';
+import { LAST_VAULT_KEY } from './lib/api';
+import { makeSnapshot, makeVerification } from './lib/test-fixtures';
+
+const openVault = vi.mocked(api.openVault);
+const createVault = vi.mocked(api.createVault);
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+});
 
 describe('App shell', () => {
   it('shows the product name and required wording', () => {
@@ -8,5 +50,110 @@ describe('App shell', () => {
     expect(screen.getByRole('heading', { name: /tenant-evidence/i })).toBeTruthy();
     expect(screen.getByText(/tamper-evident evidence record/i)).toBeTruthy();
     expect(screen.getByText(/not legal advice/i)).toBeTruthy();
+  });
+
+  it('opens a vault from the gate, stores last path and shows info', async () => {
+    const path = '/tmp/vault.sqlite3';
+    vi.mocked(dialogs.pickVaultToOpen).mockResolvedValue(path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          vaultId: 'vault-abc',
+          entryCount: 2,
+          chainHead: 'cd'.repeat(32),
+          verification: makeVerification({
+            ok: true,
+            entriesChecked: 2,
+            mediaChecked: 1,
+          }),
+          readOnly: false,
+        },
+      }),
+    );
+    render(App);
+    await fireEvent.click(screen.getByRole('button', { name: /open vault/i }));
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    expect(openVault).toHaveBeenCalledWith(path);
+    expect(localStorage.getItem(LAST_VAULT_KEY)).toBe(path);
+    expect(screen.getByText(/vault-abc/)).toBeTruthy();
+    expect(screen.getByText('cd'.repeat(32))).toBeTruthy();
+    expect(screen.getByText(/Verification passed: 2 entries, 1 media checked/i)).toBeTruthy();
+    const exportButton = screen.getByRole('button', {
+      name: /export full evidence pack/i,
+    }) as HTMLButtonElement;
+    expect(exportButton.disabled).toBe(false);
+    await fireEvent.click(exportButton);
+    expect(screen.getByText(/Evidence pack export is implemented in M3\./)).toBeTruthy();
+  });
+
+  it('creates a vault from the gate', async () => {
+    const path = '/tmp/new.sqlite3';
+    vi.mocked(dialogs.pickVaultToCreate).mockResolvedValue(path);
+    createVault.mockResolvedValue(makeSnapshot({ info: { path, vaultId: 'vault-new' } }));
+    render(App);
+    await fireEvent.click(screen.getByRole('button', { name: /create vault/i }));
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    expect(createVault).toHaveBeenCalledWith(path);
+    expect(localStorage.getItem(LAST_VAULT_KEY)).toBe(path);
+  });
+
+  it('auto-opens the last vault from localStorage', async () => {
+    const path = '/tmp/last.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({ info: { path, vaultId: 'vault-last' } }),
+    );
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    expect(openVault).toHaveBeenCalledWith(path);
+    expect(dialogs.pickVaultToOpen).not.toHaveBeenCalled();
+  });
+
+  it('drops a missing last vault and shows the gate error without creating it', async () => {
+    const path = '/tmp/missing.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockRejectedValue(new Error(`vault not found or unreadable: ${path}`));
+    render(App);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('vault not found or unreadable');
+    expect(localStorage.getItem(LAST_VAULT_KEY)).toBeNull();
+    expect(api.createVault).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /open vault/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /create vault/i })).toBeTruthy();
+  });
+
+  it('shows the failure banner and blocks export for a failed snapshot', async () => {
+    const path = '/tmp/tampered.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 2,
+            failureReason: "stored column 'body' does not match payload",
+            chainHead: 'ef'.repeat(32),
+          }),
+        },
+      }),
+    );
+    render(App);
+    const banner = await screen.findByRole('alert');
+    expect(banner.textContent).toContain('Verification failed at entry 2');
+    expect(banner.textContent).toContain("stored column 'body' does not match payload");
+    expect(banner.textContent).toContain('read-only');
+    const exportButton = screen.getByRole('button', {
+      name: /export full evidence pack/i,
+    }) as HTMLButtonElement;
+    expect(exportButton.disabled).toBe(true);
   });
 });
