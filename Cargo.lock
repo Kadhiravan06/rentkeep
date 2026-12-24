@@ -3666,10 +3666,16 @@ dependencies = [
 name = "tenant-evidence-app"
 version = "0.1.0"
 dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
+ "tempfile",
+ "tenant-evidence-core",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

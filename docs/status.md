@@ -5,21 +5,21 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 2 — desktop app scaffold (done); next Task 3 — session state machine
+- Task: M2 Task 3 — session state machine (done); next Task 4 — session entries/media/exif
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 2 — `cargo fmt --all -- --check`, `cargo clippy
+- Last verification: M2 Task 3 — `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, `cargo test --workspace` (51 core unit
-  tests + 3 CLI integration tests, all pass), `npm --prefix apps/app run check`
-  (0 errors), `npm --prefix apps/app run test` (1 test passes), `npm --prefix
-  apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
+  tests + 11 app unit tests + 3 CLI integration tests, all pass), `npm --prefix apps/app
+  run check` (0 errors), `npm --prefix apps/app run test` (1 test passes), `npm
+  --prefix apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 3 (`docs/plans/2026-12-24-m2-desktop-app.md`): session state machine
-(open/create/verify, read-only gate, rooms, snapshot, Tauri commands). Run `task-start`
-for Task 3 and work test-first.
+Execute M2 Task 4 (`docs/plans/2026-12-24-m2-desktop-app.md`): session entries, media
+import/EXIF, photo fetch and payload-derived views. Run `task-start` for Task 4 and work
+test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -32,6 +32,11 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 3 — app `Session` state machine (open/create/verify, cached
+  verification report, fail-closed `require_writable` gate, rooms CRUD, snapshot with
+  `entriesError` graceful handling), camelCase IPC DTOs in `views.rs`, `AppError` and
+  Tauri commands (`create_vault`, `open_vault`, `close_vault`, `verify_vault`,
+  `add_room`, `rename_room`, `delete_room`). 11 app unit tests pass.
 - 2026-12-24: M2 Task 2 — Tauri 2 + Svelte 5/Vite/TS app scaffold, Vitest/svelte-check/build wiring, `just check` web-check, CI Node + `npm ci` + Tauri system libs, workspace member `tenant-evidence-app`. Frontend 1 test passes, Rust workspace compiles and tests pass.
 - 2026-12-24: M2 Task 1 — core `Entry.room_id` grouping metadata, `Vault::update_reminder`, and `read_exif_captured_at` (DateTimeOriginal only, UTC ms, strict date validation); ADR 0006 records M2 dependencies. Core suite 51 tests pass.
 - 2026-12-24: final whole-branch review fix pass — vault `open` no longer creates a

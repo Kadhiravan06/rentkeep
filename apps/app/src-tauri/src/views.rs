@@ -1,0 +1,226 @@
+//! IPC DTOs for the desktop app (serialized camelCase across Tauri IPC).
+
+use serde::Serialize;
+use serde_json::Value;
+use tenant_evidence_core::{to_hex, Entry, MediaRef, Reminder, Room, VerificationReport};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerificationView {
+    pub ok: bool,
+    pub entries_checked: u64,
+    pub media_checked: u64,
+    pub chain_head: String,
+    pub failure_seq: Option<i64>,
+    pub failure_reason: Option<String>,
+}
+
+impl VerificationView {
+    pub fn from_report(report: &VerificationReport) -> Self {
+        let (failure_seq, failure_reason) = match &report.first_failure {
+            Some(failure) => (Some(failure.seq), Some(failure.reason.to_string())),
+            None => (None, None),
+        };
+        Self {
+            ok: report.ok,
+            entries_checked: report.entries_checked,
+            media_checked: report.media_checked,
+            chain_head: to_hex(&report.chain_head),
+            failure_seq,
+            failure_reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomView {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+}
+
+impl From<Room> for RoomView {
+    fn from(room: Room) -> Self {
+        Self {
+            id: room.id,
+            name: room.name,
+            sort_order: room.sort_order,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReminderView {
+    pub id: String,
+    pub title: String,
+    pub due_at: i64,
+    pub completed_at: Option<i64>,
+    pub entry_id: Option<String>,
+}
+
+impl From<Reminder> for ReminderView {
+    fn from(reminder: Reminder) -> Self {
+        Self {
+            id: reminder.id,
+            title: reminder.title,
+            due_at: reminder.due_at,
+            completed_at: reminder.completed_at,
+            entry_id: reminder.entry_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaView {
+    pub sha256: String,
+    pub mime: String,
+    pub byte_len: u64,
+    pub filename: Option<String>,
+    pub exif_captured_at: Option<i64>,
+}
+
+impl From<MediaRef> for MediaView {
+    fn from(media: MediaRef) -> Self {
+        Self {
+            sha256: to_hex(&media.sha256),
+            mime: media.mime,
+            byte_len: media.byte_len,
+            filename: media.filename,
+            exif_captured_at: media.exif_captured_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryView {
+    pub seq: i64,
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: String,
+    pub occurred_at: Option<i64>,
+    pub recorded_at: i64,
+    pub room: Option<String>,
+    pub room_id: Option<String>,
+    pub supersedes_id: Option<String>,
+    pub prev_hash: String,
+    pub entry_hash: String,
+    pub media: Vec<MediaView>,
+}
+
+impl EntryView {
+    /// Build the view from the authoritative payload, never from scalar columns.
+    pub fn from_entry(entry: Entry) -> Self {
+        let text = |key: &str| {
+            entry
+                .payload
+                .get(key)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let optional_text = |key: &str| {
+            entry
+                .payload
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        };
+        Self {
+            seq: entry.seq,
+            id: entry.id,
+            kind: text("kind"),
+            title: text("title"),
+            body: text("body"),
+            occurred_at: entry.payload.get("occurred_at").and_then(Value::as_i64),
+            recorded_at: entry
+                .payload
+                .get("recorded_at")
+                .and_then(Value::as_i64)
+                .unwrap_or_default(),
+            room: optional_text("room"),
+            room_id: entry.room_id,
+            supersedes_id: optional_text("supersedes_id"),
+            prev_hash: to_hex(&entry.prev_hash),
+            entry_hash: to_hex(&entry.entry_hash),
+            media: entry.media.into_iter().map(MediaView::from).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultInfo {
+    pub path: String,
+    pub vault_id: String,
+    pub created_at: i64,
+    pub entry_count: u64,
+    pub chain_head: String,
+    pub verification: VerificationView,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultSnapshot {
+    pub info: VaultInfo,
+    pub rooms: Vec<RoomView>,
+    pub entries: Vec<EntryView>,
+    pub entries_error: Option<String>,
+    pub reminders: Vec<ReminderView>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tenant_evidence_core::{ChainError, VerifyFailure};
+
+    #[test]
+    fn verification_view_camel_case_and_failure_mapping() {
+        let report = VerificationReport {
+            ok: false,
+            entries_checked: 3,
+            media_checked: 1,
+            chain_head: [0xab; 32],
+            first_failure: Some(ChainError {
+                seq: 2,
+                reason: VerifyFailure::HashMismatch,
+            }),
+        };
+        let view = VerificationView::from_report(&report);
+        assert!(!view.ok);
+        assert_eq!(view.entries_checked, 3);
+        assert_eq!(view.media_checked, 1);
+        assert_eq!(view.chain_head, "ab".repeat(32));
+        assert_eq!(view.failure_seq, Some(2));
+        assert_eq!(
+            view.failure_reason.as_deref(),
+            Some("entry hash does not match payload")
+        );
+        let value = serde_json::to_value(&view).unwrap();
+        assert_eq!(value["entriesChecked"], 3);
+        assert_eq!(value["mediaChecked"], 1);
+        assert_eq!(value["chainHead"], "ab".repeat(32));
+        assert_eq!(value["failureSeq"], 2);
+        assert_eq!(value["failureReason"], "entry hash does not match payload");
+        assert!(value.get("entries_checked").is_none());
+    }
+
+    #[test]
+    fn room_view_serializes_camel_case() {
+        let value = serde_json::to_value(RoomView {
+            id: "r1".into(),
+            name: "Kitchen".into(),
+            sort_order: 0,
+        })
+        .unwrap();
+        assert_eq!(value["id"], "r1");
+        assert_eq!(value["name"], "Kitchen");
+        assert_eq!(value["sortOrder"], 0);
+        assert!(value.get("sort_order").is_none());
+    }
+}

@@ -1,10 +1,88 @@
 //! Tauri shell for tenant-evidence (desktop M2; Android shell in M4).
 
+pub mod error;
+pub mod session;
+pub mod views;
+
+use crate::session::{now_ms, Session};
+use crate::views::VaultSnapshot;
+use std::sync::{Mutex, MutexGuard};
+use tauri::State;
+
+fn lock_session<'a>(
+    state: &'a State<'_, Mutex<Session>>,
+) -> Result<MutexGuard<'a, Session>, String> {
+    state
+        .lock()
+        .map_err(|_| "session lock poisoned".to_string())
+}
+
+#[tauri::command(async)]
+fn create_vault(state: State<'_, Mutex<Session>>, path: String) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .create_vault(&path, now_ms())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn open_vault(state: State<'_, Mutex<Session>>, path: String) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session.open_vault(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn close_vault(state: State<'_, Mutex<Session>>) -> Result<(), String> {
+    let mut session = lock_session(&state)?;
+    session.close_vault();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn verify_vault(state: State<'_, Mutex<Session>>) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session.verify_vault().map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn add_room(state: State<'_, Mutex<Session>>, name: String) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session.add_room(&name).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn rename_room(
+    state: State<'_, Mutex<Session>>,
+    room_id: String,
+    new_name: String,
+) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .rename_room(&room_id, &new_name)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn delete_room(state: State<'_, Mutex<Session>>, room_id: String) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session.delete_room(&room_id).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .manage(Mutex::new(Session::new()))
+        .invoke_handler(tauri::generate_handler![
+            create_vault,
+            open_vault,
+            close_vault,
+            verify_vault,
+            add_room,
+            rename_room,
+            delete_room
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tenant-evidence");
 }
