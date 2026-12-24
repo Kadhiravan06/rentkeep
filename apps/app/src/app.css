@@ -445,3 +445,62 @@ button:disabled {
   display: flex;
   gap: 0.4rem;
 }
+
+.reminders-panel h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.25rem;
+}
+
+.reminder-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+  align-items: end;
+  margin-bottom: 0.75rem;
+}
+
+.reminder-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.reminder-form input,
+.reminder-form select {
+  padding: 0.4rem 0.5rem;
+  border: 1px solid #c3cad3;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.reminder-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.reminder-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  background: #ffffff;
+  border: 1px solid #d9dee5;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+}
+
+.reminder-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+}
+
+.reminder-meta {
+  font-size: 0.85rem;
+  color: #52606d;
+}

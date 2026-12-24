@@ -10,6 +10,8 @@
   import AddEntryForm from './components/AddEntryForm.svelte';
   import RoomsPanel from './components/RoomsPanel.svelte';
   import SearchPanel from './components/SearchPanel.svelte';
+  import RemindersPanel from './components/RemindersPanel.svelte';
+  import { dispatchDueReminders, NOTIFY_INTERVAL_MS } from './lib/notifications';
   import type { EntryView, NewEntryInput, VaultSnapshot } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
@@ -21,6 +23,7 @@
   let activeTab = $state<Tab>('timeline');
   let selectedEntry = $state<EntryView | null>(null);
   let addingEntry = $state(false);
+  const notifiedIds = new Set<string>();
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -162,6 +165,45 @@
     }
   }
 
+  async function handleCreateReminder(
+    title: string,
+    dueAt: number,
+    entryId: string | null,
+  ): Promise<void> {
+    const ok = await applyMutation(() => api.createReminder(title, dueAt, entryId));
+    if (!ok) {
+      throw new Error(error ?? 'Could not add reminder');
+    }
+  }
+
+  async function handleUpdateReminder(
+    id: string,
+    title: string,
+    dueAt: number,
+    entryId: string | null,
+  ): Promise<void> {
+    const ok = await applyMutation(() => api.updateReminder(id, title, dueAt, entryId));
+    if (!ok) {
+      throw new Error(error ?? 'Could not update reminder');
+    }
+    notifiedIds.delete(id);
+  }
+
+  async function handleCompleteReminder(id: string): Promise<void> {
+    const ok = await applyMutation(() => api.completeReminder(id, Date.now()));
+    if (!ok) {
+      throw new Error(error ?? 'Could not complete reminder');
+    }
+  }
+
+  async function handleDeleteReminder(id: string): Promise<void> {
+    const ok = await applyMutation(() => api.deleteReminder(id));
+    if (!ok) {
+      throw new Error(error ?? 'Could not delete reminder');
+    }
+    notifiedIds.delete(id);
+  }
+
   async function handleFocus(): Promise<void> {
     if (!snapshot || busy) {
       return;
@@ -169,11 +211,36 @@
     await applyMutation(() => api.verifyVault());
   }
 
-  onMount(async () => {
+  async function runNotifications(): Promise<void> {
+    const current = snapshot;
+    if (!current) {
+      return;
+    }
+    try {
+      await dispatchDueReminders(current.reminders, Date.now(), notifiedIds);
+    } catch {
+      // notifications are best-effort; the reminder stays pending on failure
+    }
+  }
+
+  $effect(() => {
+    const current = snapshot;
+    if (!current) {
+      return;
+    }
+    void current.reminders;
+    void runNotifications();
+  });
+
+  onMount(() => {
     const lastPath = localStorage.getItem(LAST_VAULT_KEY);
     if (lastPath) {
-      await openPath(lastPath);
+      void openPath(lastPath);
     }
+    const timer = window.setInterval(() => {
+      void runNotifications();
+    }, NOTIFY_INTERVAL_MS);
+    return () => window.clearInterval(timer);
   });
 
   const tabs: { id: Tab; label: string }[] = [
@@ -300,7 +367,15 @@
           onselect={(entry) => (selectedEntry = entry)}
         />
       {:else}
-        <p class="placeholder">Reminders will appear here.</p>
+        <RemindersPanel
+          reminders={snapshot.reminders}
+          entries={snapshot.entries}
+          readOnly={snapshot.info.readOnly}
+          oncreate={handleCreateReminder}
+          onupdate={handleUpdateReminder}
+          oncomplete={handleCompleteReminder}
+          ondelete={handleDeleteReminder}
+        />
       {/if}
     </section>
   {/if}

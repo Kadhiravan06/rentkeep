@@ -27,16 +27,24 @@ vi.mock('./lib/dialogs', () => ({
   pickMediaPaths: vi.fn(),
 }));
 
+vi.mock('./lib/notifications', () => ({
+  NOTIFY_INTERVAL_MS: 30_000,
+  dispatchDueReminders: vi.fn(),
+}));
+
 import * as api from './lib/api';
 import * as dialogs from './lib/dialogs';
+import * as notifications from './lib/notifications';
 import { LAST_VAULT_KEY } from './lib/api';
-import { makeSnapshot, makeVerification } from './lib/test-fixtures';
+import { makeReminder, makeSnapshot, makeVerification } from './lib/test-fixtures';
+import { datetimeLocalToMs } from './lib/time';
 
 const openVault = vi.mocked(api.openVault);
 const createVault = vi.mocked(api.createVault);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(notifications.dispatchDueReminders).mockResolvedValue([]);
   localStorage.clear();
 });
 
@@ -340,5 +348,65 @@ describe('App rooms and search wiring', () => {
     await fireEvent.click(result);
     expect(await screen.findByText('Kitchen sink drips')).toBeTruthy();
     expect(screen.getByText('ab'.repeat(32))).toBeTruthy();
+  });
+});
+
+
+describe('App reminders wiring', () => {
+  it('shows reminders from a read-only snapshot and disables Add reminder', async () => {
+    const path = '/tmp/readonly-reminders.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+        reminders: [makeReminder({ id: 'r1', title: 'Call landlord', dueAt: 1_700_000_000_000 })],
+      }),
+    );
+    render(App);
+    await screen.findByRole('alert');
+    await fireEvent.click(screen.getByRole('button', { name: 'Reminders' }));
+    expect(await screen.findByText('Call landlord')).toBeTruthy();
+    expect(
+      screen.getByText('Verification failed: reminders are read-only.'),
+    ).toBeTruthy();
+    const add = screen.getByRole('button', { name: 'Add reminder' }) as HTMLButtonElement;
+    expect(add.disabled).toBe(true);
+  });
+
+  it('creates a reminder and updates the snapshot', async () => {
+    const path = '/tmp/reminders.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot());
+    const createReminder = vi.mocked(api.createReminder);
+    createReminder.mockResolvedValue(
+      makeSnapshot({
+        reminders: [makeReminder({ id: 'r-new', title: 'Pay rent', dueAt: 1_700_000_000_000 })],
+      }),
+    );
+    render(App);
+    await fireEvent.click(await screen.findByRole('button', { name: 'Reminders' }));
+    const title = (await screen.findByLabelText('Title')) as HTMLInputElement;
+    await fireEvent.input(title, { target: { value: 'Pay rent' } });
+    const due = screen.getByLabelText('Due at') as HTMLInputElement;
+    const dueLocal = '2026-12-24T09:05';
+    await fireEvent.input(due, { target: { value: dueLocal } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add reminder' }));
+    await waitFor(() => {
+      expect(createReminder).toHaveBeenCalledWith(
+        'Pay rent',
+        datetimeLocalToMs(dueLocal),
+        null,
+      );
+    });
+    expect(await screen.findByText('Pay rent')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy();
   });
 });

@@ -5,19 +5,20 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 8 — rooms and search (done); next Task 9 — reminders and local notifications
+- Task: M2 Task 9 — reminders and local notifications (done); next Task 10 — offline audit script, M2 docs/manual script, full gate
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 8 — `npm --prefix apps/app run check` (0 errors/warnings),
-  `npm --prefix apps/app run test` (56 tests pass across 10 files), `npm --prefix apps/app
-  run build` (succeeds), `./scripts/check-docs.sh` → `docs ok`; Rust workspace unchanged
-  since Task 5 gates.
+- Last verification: M2 Task 9 — `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (all pass),
+  `npm --prefix apps/app run check` (0 errors/warnings), `npm --prefix apps/app run test`
+  (74 tests pass across 13 files), `npm --prefix apps/app run build`,
+  `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 9 (`docs/plans/2026-12-24-m2-desktop-app.md`): reminders panel and local
-notifications while running. Run `task-start` for Task 9 and work test-first.
+Execute M2 Task 10 (`docs/plans/2026-12-24-m2-desktop-app.md`): offline audit script, M2
+docs/manual test script, full gate. Run `task-start` for Task 10 and work test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
 `cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
@@ -30,6 +31,12 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 9 — `reminders.ts` due computation; `notifications.ts`
+  permission/dispatch with notified tracking and `NOTIFY_INTERVAL_MS`; `RemindersPanel`
+  (create/edit/complete/delete, validation, entry link, read-only note/disabling, error
+  alerts); App reminders wiring with in-memory notified ids, interval and snapshot-change
+  dispatch; update/delete clear notified ids. 74 frontend tests pass across 13 files;
+  svelte-check 0 errors/warnings; build succeeds.
 - 2026-12-24: M2 Task 8 — `RoomsPanel.svelte` (add/rename/delete rooms with
   read-only-disabled controls, error handling keeping form state) and
   `SearchPanel.svelte` (blank-query clear, results with kind/room/seq, `No results.`,
