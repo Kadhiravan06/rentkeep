@@ -187,6 +187,53 @@ mod tests {
     }
 
     #[test]
+    fn rejects_empty_and_truncated_image_magic() {
+        assert_eq!(detect_image_mime(&[]), None);
+        assert_eq!(detect_image_mime(&[0xFF, 0xD8]), None);
+        assert_eq!(detect_image_mime(&[0x89, 0x50, 0x4E, 0x47]), None);
+        assert_eq!(
+            detect_image_mime(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A]),
+            None
+        );
+        assert_eq!(detect_image_mime(b"RIFF\x00\x00\x00\x00WEB"), None);
+        assert_eq!(detect_image_mime(b"RIFF\x00\x00\x00\x00"), None);
+        let mut e = new_entry();
+        e.media = vec![AddMedia {
+            bytes: vec![],
+            filename: None,
+            exif_captured_at: None,
+        }];
+        assert!(matches!(
+            prepare_entry(&e, None, ID),
+            Err(VaultError::UnsupportedMedia)
+        ));
+    }
+
+    #[test]
+    fn unicode_and_control_characters_hash_deterministically() {
+        let mut e = new_entry();
+        e.title = "Quote \" and \n newline \u{7} 😀 café 管理".to_string();
+        e.body = "Body \"quotes\" \\ backslash \n \u{1} 😀".to_string();
+        let first = prepare_entry(&e, Some("Kitchen \"A\"\n\u{1} 😀"), ID).unwrap();
+        let second = prepare_entry(&e, Some("Kitchen \"A\"\n\u{1} 😀"), ID).unwrap();
+        assert_eq!(first.payload_bytes, second.payload_bytes);
+        assert_eq!(
+            entry_hash(&GENESIS_PREV_HASH, &first.payload_bytes),
+            entry_hash(&GENESIS_PREV_HASH, &second.payload_bytes)
+        );
+        assert_eq!(first.payload_bytes, canonical_json(&first.payload).unwrap());
+        assert_eq!(
+            first.payload["title"],
+            "Quote \" and \n newline \u{7} 😀 café 管理"
+        );
+        assert_eq!(
+            first.payload["body"],
+            "Body \"quotes\" \\ backslash \n \u{1} 😀"
+        );
+        assert_eq!(first.payload["room"], "Kitchen \"A\"\n\u{1} 😀");
+    }
+
+    #[test]
     fn hex_round_trips_and_rejects_bad_input() {
         let bytes: [u8; 32] = std::array::from_fn(|i| i as u8);
         assert_eq!(

@@ -128,8 +128,15 @@ Interfaces blocks.
 - SQLite pragmas: `foreign_keys = ON`, `journal_mode = DELETE`, `synchronous = FULL`
   (single writer, vault stays a single file with no persistent sidecars when closed),
   bundled SQLite with FTS5.
-- `schema_version` in `meta`; migration function runs on open and refuses newer unknown
-  versions with a clear error.
+- Vault files are created owner-only (mode `0600` on Unix) with an exclusive create;
+  schema and `meta` initialization run in one transaction and the new file is removed if
+  initialization fails. `open` never creates a file: a missing or unreadable path is a
+  clear I/O error.
+- `schema_version` in `meta` is checked on open; unknown or newer versions are refused
+  with a clear error. There is no migration path yet because v1 is the first schema.
+- `entry_media.filename` and `entry_media.exif_captured_at` are unverified display hints
+  (not part of `payload_json`); hash-chained media facts are `mime`, `byte_len` and
+  `sha256` in the payload.
 - Append transaction: load `meta.chain_head` (or zero genesis when empty), prepare media
   blobs (dedupe by SHA-256), serialize canonical payload, compute hash, insert entry +
   media links + FTS row, update `meta.chain_head`; all in one transaction. `recorded_at`

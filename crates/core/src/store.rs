@@ -3,7 +3,10 @@
 use crate::chain::{entry_hash, from_hex_32, prepare_entry, to_hex};
 use crate::model::{Entry, MediaRef, NewEntry, Room, VaultError};
 use crate::search::sanitize_fts_query;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
 const SCHEMA_VERSION: &str = "1";
@@ -79,37 +82,74 @@ fn validate_room_name(name: &str) -> Result<String, VaultError> {
     Ok(trimmed.to_string())
 }
 
+fn create_file_owner_only(path: &Path) -> Result<(), VaultError> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    match options.open(path) {
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(VaultError::AlreadyExists)
+        }
+        Err(err) => Err(VaultError::Io(err)),
+    }
+}
+
+fn map_open_error(path: &Path, error: rusqlite::Error) -> VaultError {
+    if let rusqlite::Error::SqliteFailure(sql_err, _) = &error {
+        if sql_err.code == rusqlite::ErrorCode::CannotOpen {
+            return VaultError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("vault not found or unreadable: {}", path.display()),
+            ));
+        }
+    }
+    VaultError::Sqlite(error)
+}
+
 impl Vault {
     pub fn create(path: &Path, now_ms: i64) -> Result<Vault, VaultError> {
-        if path.exists() {
-            return Err(VaultError::AlreadyExists);
+        create_file_owner_only(path)?;
+        let result = Self::init_created(path, now_ms);
+        if result.is_err() {
+            let _ = std::fs::remove_file(path);
         }
-        let conn = Connection::open(path)?;
+        result
+    }
+
+    fn init_created(path: &Path, now_ms: i64) -> Result<Vault, VaultError> {
+        let mut conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         configure(&conn)?;
-        conn.execute_batch(SCHEMA_SQL)?;
         let vault_id = uuid::Uuid::new_v4().to_string();
         let zeros = "0".repeat(64);
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('schema_version', ?1)",
-            params![SCHEMA_VERSION],
-        )?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('vault_id', ?1)",
-            params![vault_id],
-        )?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('created_at', ?1)",
-            params![now_ms.to_string()],
-        )?;
-        conn.execute(
-            "INSERT INTO meta(key, value) VALUES('chain_head', ?1)",
-            params![zeros],
-        )?;
+        {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA_SQL)?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?1)",
+                params![SCHEMA_VERSION],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('vault_id', ?1)",
+                params![vault_id],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('created_at', ?1)",
+                params![now_ms.to_string()],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES('chain_head', ?1)",
+                params![zeros],
+            )?;
+            tx.commit()?;
+        }
         Ok(Vault { conn })
     }
 
     pub fn open(path: &Path) -> Result<Vault, VaultError> {
-        let conn = Connection::open(path)?;
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+            .map_err(|err| map_open_error(path, err))?;
         configure(&conn)?;
         let found: Option<String> = conn
             .query_row(
@@ -521,6 +561,32 @@ mod tests {
     }
 
     #[test]
+    fn open_missing_path_fails_without_creating_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.sqlite3");
+        let err = match Vault::open(&path) {
+            Err(e) => e,
+            Ok(_) => panic!("opening a missing vault must fail"),
+        };
+        assert!(matches!(
+            err,
+            VaultError::Io(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        ));
+        assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_vault_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let _v = Vault::create(&path, 1).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[test]
     fn create_refuses_existing_file_and_open_rejects_newer_schema() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vault.sqlite3");
@@ -731,7 +797,50 @@ mod tests {
             .conn
             .query_row("SELECT COUNT(*) FROM entries_fts", [], |row| row.get(0))
             .unwrap();
-        assert_eq!((entries, blobs, fts), (0, 0, 0));
+        let entry_media: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entry_media", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((entries, blobs, fts, entry_media), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn append_rolls_back_when_a_statement_fails_inside_transaction() {
+        let (_dir, _path, mut v) = open_vault();
+        let head = v.chain_head_hex().unwrap();
+        v.conn
+            .execute_batch(
+                "CREATE TRIGGER fail_blob BEFORE INSERT ON media_blobs
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let mut e = new_entry("Photo entry");
+        e.media.push(crate::model::AddMedia {
+            bytes: JPEG_BYTES.to_vec(),
+            filename: Some("tap.jpg".to_string()),
+            exif_captured_at: None,
+        });
+        assert!(v.append_entry(e).is_err());
+        assert_eq!(v.chain_head_hex().unwrap(), head);
+        let entries: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))
+            .unwrap();
+        let blobs: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM media_blobs", [], |row| row.get(0))
+            .unwrap();
+        let entry_media: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entry_media", [], |row| row.get(0))
+            .unwrap();
+        let fts: i64 = v
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries_fts", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!((entries, blobs, entry_media, fts), (0, 0, 0, 0));
+        v.conn.execute("DROP TRIGGER fail_blob", []).unwrap();
+        assert_eq!(v.append_entry(new_entry("After")).unwrap().seq, 1);
     }
 
     #[test]

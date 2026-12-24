@@ -11,7 +11,7 @@ Last updated: 2026-12-23
   `docs/architecture.md`
 - Last commit: see `git log -1`
 - Last verification: `cargo fmt --all -- --check`, `cargo clippy --workspace
-  --all-targets -- -D warnings`, `cargo test --workspace` (34 core unit tests + 3 CLI
+  --all-targets -- -D warnings`, `cargo test --workspace` (45 core unit tests + 3 CLI
   integration tests, all pass), `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
@@ -29,6 +29,10 @@ None.
 
 ## Completed
 
+- 2026-12-24: final whole-branch review fix pass — vault `open` no longer creates a
+  missing file, new vaults are created `0600` with atomic schema init, and Review Focus
+  tests added (key ordering, control chars, truncated/empty media magic, seq reorder,
+  rehashed noncanonical payload, all scalar column mismatches, transactional rollback).
 - 2026-12-23: M1 complete — canonical JSON, domain model/media detection/payload
   construction + pinned hash vector, single-file SQLite vault (rollback journal, single
   writer) with rooms, transactional hash-chained append + content-addressed media, entry

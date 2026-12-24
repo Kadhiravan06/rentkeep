@@ -108,6 +108,24 @@ mod tests {
     }
 
     #[test]
+    fn sorts_keys_by_code_point_and_keeps_emoji() {
+        let v = json!({"é": 1, "e": 2, "z": 3, "😀": 4});
+        assert_eq!(
+            canonical_json(&v).unwrap(),
+            r#"{"e":2,"z":3,"é":1,"😀":4}"#.as_bytes()
+        );
+    }
+
+    #[test]
+    fn escapes_control_characters_and_keeps_emoji() {
+        let v = json!({"s": "\u{0}\u{7}\u{1f}😀"});
+        assert_eq!(
+            canonical_json(&v).unwrap(),
+            r#"{"s":"\u0000\u0007\u001f😀"}"#.as_bytes()
+        );
+    }
+
+    #[test]
     fn rejects_floats_and_oversized_integers() {
         assert_eq!(
             canonical_json(&json!({"a": 1.5})),

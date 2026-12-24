@@ -363,7 +363,8 @@ mod tests {
 
     fn tamper(path: &Path, sql: &str) {
         let conn = Connection::open(path).unwrap();
-        conn.execute(sql, []).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+        conn.execute_batch(sql).unwrap();
     }
 
     #[test]
@@ -549,6 +550,137 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn detects_seq_reorder() {
+        let (_dir, path) = setup_with_entries(3);
+        tamper(&path, "UPDATE entries SET seq=seq+100 WHERE seq IN (1,2)");
+        tamper(
+            &path,
+            "UPDATE entries SET seq=103-seq WHERE seq IN (101,102)",
+        );
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure,
+            Some(ChainError {
+                seq: 1,
+                reason: VerifyFailure::PrevHashMismatch
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_reordered_keys_even_when_rehashed_and_invalid_json() {
+        let (_dir, path) = setup_with_entries(1);
+        let v = Vault::open(&path).unwrap();
+        let entry = v.entries().unwrap().remove(0);
+        let canon = &entry.payload_json;
+        let inner = &canon[1..canon.len() - 1];
+        let comma = inner.find(',').unwrap();
+        let reordered = format!("{{{},{}}}", &inner[comma + 1..], &inner[..comma]);
+        let new_hash = crate::chain::entry_hash(&entry.prev_hash, reordered.as_bytes());
+        drop(v);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "UPDATE entries SET payload_json=?1, entry_hash=?2 WHERE seq=1",
+            rusqlite::params![reordered, &new_hash[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE meta SET value=?1 WHERE key='chain_head'",
+            rusqlite::params![crate::chain::to_hex(&new_hash)],
+        )
+        .unwrap();
+        drop(conn);
+        let report = verify_path(&path);
+        assert_eq!(
+            report.first_failure,
+            Some(ChainError {
+                seq: 1,
+                reason: VerifyFailure::PayloadNotCanonical
+            })
+        );
+
+        let (_dir2, path2) = setup();
+        tamper(
+            &path2,
+            "UPDATE entries SET payload_json='not json' WHERE seq=1",
+        );
+        let report = verify_path(&path2);
+        assert_eq!(
+            report.first_failure,
+            Some(ChainError {
+                seq: 1,
+                reason: VerifyFailure::PayloadNotCanonical
+            })
+        );
+    }
+
+    #[test]
+    fn detects_every_scalar_column_mismatch() {
+        let cases = [
+            ("UPDATE entries SET id='other-id' WHERE seq=1", "id"),
+            ("UPDATE entries SET kind='note' WHERE seq=1", "kind"),
+            ("UPDATE entries SET title='other' WHERE seq=1", "title"),
+            ("UPDATE entries SET body='other' WHERE seq=1", "body"),
+            (
+                "UPDATE entries SET occurred_at=123 WHERE seq=1",
+                "occurred_at",
+            ),
+            (
+                "UPDATE entries SET recorded_at=1001 WHERE seq=1",
+                "recorded_at",
+            ),
+            (
+                "UPDATE entries SET supersedes_id='missing-id' WHERE seq=1",
+                "supersedes_id",
+            ),
+        ];
+        for (sql, field) in cases {
+            let (_dir, path) = setup();
+            tamper(&path, sql);
+            let report = verify_path(&path);
+            assert_eq!(
+                report.first_failure,
+                Some(ChainError {
+                    seq: 1,
+                    reason: VerifyFailure::ColumnMismatch { field }
+                }),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn unicode_and_control_characters_round_trip_and_verify() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let mut v = Vault::create(&path, 1).unwrap();
+        let room_name = "Kitchen \"A\"\n\u{1} 😀";
+        let room = v.add_room(room_name).unwrap();
+        assert_eq!(room.name, room_name);
+        let mut e = entry("Quote \" and \n newline \u{7} 😀 café 管理");
+        e.body = "Body \"quotes\" \\ backslash \n \u{1} 😀".to_string();
+        e.room_id = Some(room.id);
+        e.media.push(AddMedia {
+            bytes: JPEG_BYTES.to_vec(),
+            filename: Some("tap.jpg".to_string()),
+            exif_captured_at: None,
+        });
+        let appended = v.append_entry(e).unwrap();
+        let report = v.verify().unwrap();
+        assert!(report.ok);
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(report.media_checked, 1);
+        let fetched = v.entries().unwrap();
+        assert_eq!(
+            fetched[0].payload["title"],
+            "Quote \" and \n newline \u{7} 😀 café 管理"
+        );
+        assert_eq!(fetched[0].payload["room"], room_name);
+        assert_eq!(fetched[0].entry_hash, appended.entry_hash);
     }
 
     #[test]
