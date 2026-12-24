@@ -64,6 +64,7 @@ pub struct NewEntry {
 pub struct Entry {
     pub seq: i64,
     pub id: String,
+    pub room_id: Option<String>,
     pub payload_json: String,
     pub payload: serde_json::Value,
     pub prev_hash: [u8; 32],

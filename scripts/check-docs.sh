@@ -10,6 +10,7 @@ required=(
   docs/adr/0003-stack-rust-tauri-svelte.md
   docs/adr/0004-ai-agnostic-workflow.md
   docs/adr/0005-github-via-gh-cli.md
+  docs/adr/0006-m2-desktop-dependencies.md
 )
 missing=0
 for f in "${required[@]}"; do

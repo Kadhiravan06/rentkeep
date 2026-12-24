@@ -385,6 +385,7 @@ impl Vault {
         Ok(Entry {
             seq,
             id,
+            room_id: new.room_id.clone(),
             payload_json: std::str::from_utf8(&prepared.payload_bytes)
                 .map_err(|_| VaultError::Validation("payload was not valid UTF-8".into()))?
                 .to_string(),
@@ -410,6 +411,7 @@ impl Vault {
         &self,
         seq: i64,
         id: String,
+        room_id: Option<String>,
         payload_json: String,
         prev_hash: Vec<u8>,
         entry_hash: Vec<u8>,
@@ -454,6 +456,7 @@ impl Vault {
         Ok(Entry {
             seq,
             id,
+            room_id,
             payload_json,
             payload,
             prev_hash: prev_hash
@@ -474,9 +477,10 @@ impl Vault {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
                 row.get::<_, Vec<u8>>(4)?,
+                row.get::<_, Vec<u8>>(5)?,
             ))
         };
         let raw: Vec<_> = match param {
@@ -488,15 +492,15 @@ impl Vault {
                 .collect::<Result<Vec<_>, _>>()?,
         };
         let mut entries = Vec::with_capacity(raw.len());
-        for (seq, id, payload_json, prev_hash, entry_hash) in raw {
-            entries.push(self.load_entry(seq, id, payload_json, prev_hash, entry_hash)?);
+        for (seq, id, room_id, payload_json, prev_hash, entry_hash) in raw {
+            entries.push(self.load_entry(seq, id, room_id, payload_json, prev_hash, entry_hash)?);
         }
         Ok(entries)
     }
 
     pub fn entries(&self) -> Result<Vec<Entry>, VaultError> {
         self.query_entries(
-            "SELECT seq, id, payload_json, prev_hash, entry_hash FROM entries ORDER BY seq",
+            "SELECT seq, id, room_id, payload_json, prev_hash, entry_hash FROM entries ORDER BY seq",
             None,
         )
     }
@@ -507,7 +511,7 @@ impl Vault {
             return Ok(Vec::new());
         }
         self.query_entries(
-            "SELECT e.seq, e.id, e.payload_json, e.prev_hash, e.entry_hash
+            "SELECT e.seq, e.id, e.room_id, e.payload_json, e.prev_hash, e.entry_hash
              FROM entries_fts f JOIN entries e ON e.id = f.entry_id
              WHERE entries_fts MATCH ?1 ORDER BY e.seq",
             Some(&sanitized),
@@ -908,5 +912,25 @@ mod tests {
         assert_eq!(restored.len(), 1);
         assert_eq!(restored[0].id, first.id);
         assert_eq!(v.search_entries("Kitchen").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn entries_expose_room_id_grouping_metadata() {
+        let (_dir, _path, mut v) = open_vault();
+        let no_room = v.append_entry(new_entry("No room")).unwrap();
+        assert_eq!(no_room.room_id, None);
+        let kitchen = v.add_room("Kitchen").unwrap();
+        let mut with_room = new_entry("Leaking tap");
+        with_room.room_id = Some(kitchen.id.clone());
+        let appended = v.append_entry(with_room).unwrap();
+        assert_eq!(appended.room_id, Some(kitchen.id.clone()));
+        v.rename_room(&kitchen.id, "Kitchenette").unwrap();
+        let entries = v.entries().unwrap();
+        assert_eq!(entries[0].room_id, None);
+        assert_eq!(entries[1].room_id, Some(kitchen.id.clone()));
+        assert_eq!(entries[1].payload["room"], "Kitchen");
+        let found = v.search_entries("Kitchen").unwrap();
+        let matched = found.iter().find(|entry| entry.seq == 2).unwrap();
+        assert_eq!(matched.room_id, Some(kitchen.id));
     }
 }

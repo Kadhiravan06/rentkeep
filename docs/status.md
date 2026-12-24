@@ -4,27 +4,25 @@ Last updated: 2026-12-24
 
 ## Current
 
-- Milestone: M2 — Desktop app (plan written, executing next)
-- Task: none started; execute M2 Task 1
+- Milestone: M2 — Desktop app (in progress)
+- Task: M2 Task 1 — core app-support additions (done); next Task 2 — app scaffold
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M1 closeout — `cargo fmt --all -- --check`, `cargo clippy
-  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (45 core unit
-  tests + 3 CLI integration tests, all pass), `./scripts/check-docs.sh` → `docs ok`
+- Last verification: M2 Task 1 — `cargo fmt --all -- --check`, `cargo clippy
+  -p tenant-evidence-core --all-targets -- -D warnings`, `cargo test --workspace`
+  (51 core unit tests + 3 CLI integration tests, all pass), `./scripts/check-docs.sh`
+  → `docs ok`
 
 ## Next action
 
-Execute M2 Task 1 (`docs/plans/2026-12-24-m2-desktop-app.md`): core app-support
-additions (Entry.room_id, reminder update, EXIF hint, ADR 0006). Load the
-`executing-plans` skill, create the SDD workspace/ledger
-(`.superpowers/sdd/2026-12-24-m2-desktop-app/`), run the task-start script, and work
-task by task with TDD. Note: `just` is not installed locally, so run the justfile
-commands directly (`cargo fmt --all -- --check`, `cargo clippy --workspace
---all-targets -- -D warnings`, `cargo test --workspace`, frontend `npm --prefix
-apps/app run check|test|build`, `./scripts/check-offline.sh`,
-`./scripts/check-docs.sh`); CI installs Node, runs `npm ci`, installs just, and runs
-`just check`.
+Execute M2 Task 2 (`docs/plans/2026-12-24-m2-desktop-app.md`): desktop app scaffold,
+frontend toolchain, just/CI wiring. Run `task-start` for Task 2 and work test-first.
+Note: `just` is not installed locally, so run the justfile commands directly
+(`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+`cargo test --workspace`, frontend `npm --prefix apps/app run check|test|build`,
+`./scripts/check-offline.sh`, `./scripts/check-docs.sh`); CI installs Node, runs
+`npm ci`, installs just, and runs `just check`.
 
 ## Blockers
 
@@ -32,6 +30,7 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 1 — core `Entry.room_id` grouping metadata, `Vault::update_reminder`, and `read_exif_captured_at` (DateTimeOriginal only, UTC ms, strict date validation); ADR 0006 records M2 dependencies. Core suite 51 tests pass.
 - 2026-12-24: final whole-branch review fix pass — vault `open` no longer creates a
   missing file, new vaults are created `0600` with atomic schema init, and Review Focus
   tests added (key ordering, control chars, truncated/empty media magic, seq reorder,

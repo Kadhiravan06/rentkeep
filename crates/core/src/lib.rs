@@ -2,6 +2,7 @@
 
 pub mod canonical;
 pub mod chain;
+pub mod exif;
 pub mod model;
 pub mod reminder;
 pub mod search;
@@ -13,6 +14,7 @@ pub use chain::{
     detect_image_mime, entry_hash, from_hex_32, prepare_entry, to_hex, PreparedEntry,
     GENESIS_PREV_HASH,
 };
+pub use exif::read_exif_captured_at;
 pub use model::{
     AddMedia, ChainError, Entry, EntryKind, MediaRef, NewEntry, Reminder, Room, VaultError,
     VerificationReport, VerifyFailure,
