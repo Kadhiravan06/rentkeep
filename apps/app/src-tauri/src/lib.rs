@@ -1,11 +1,12 @@
 //! Tauri shell for tenant-evidence (desktop M2; Android shell in M4).
 
 pub mod error;
+pub mod media;
 pub mod session;
 pub mod views;
 
 use crate::session::{now_ms, Session};
-use crate::views::VaultSnapshot;
+use crate::views::{MediaData, MediaDraft, NewEntryInput, VaultSnapshot};
 use std::sync::{Mutex, MutexGuard};
 use tauri::State;
 
@@ -68,6 +69,30 @@ fn delete_room(state: State<'_, Mutex<Session>>, room_id: String) -> Result<Vaul
     session.delete_room(&room_id).map_err(|e| e.to_string())
 }
 
+#[tauri::command(async)]
+fn append_entry(
+    state: State<'_, Mutex<Session>>,
+    input: NewEntryInput,
+) -> Result<VaultSnapshot, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .append_entry(input, now_ms())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn get_media(state: State<'_, Mutex<Session>>, sha256: String) -> Result<MediaData, String> {
+    let session = lock_session(&state)?;
+    session.get_media(&sha256).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn inspect_media(paths: Vec<String>) -> Result<Vec<MediaDraft>, String> {
+    Session::new()
+        .inspect_media(&paths)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -81,7 +106,10 @@ pub fn run() {
             verify_vault,
             add_room,
             rename_room,
-            delete_room
+            delete_room,
+            append_entry,
+            get_media,
+            inspect_media
         ])
         .run(tauri::generate_context!())
         .expect("error while running tenant-evidence");

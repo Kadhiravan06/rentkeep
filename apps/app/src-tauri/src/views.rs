@@ -1,8 +1,41 @@
 //! IPC DTOs for the desktop app (serialized camelCase across Tauri IPC).
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tenant_evidence_core::{to_hex, Entry, MediaRef, Reminder, Room, VerificationReport};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewEntryInput {
+    pub kind: String,
+    pub room_id: Option<String>,
+    pub title: String,
+    pub body: String,
+    pub occurred_at: Option<i64>,
+    pub supersedes_id: Option<String>,
+    #[serde(default)]
+    pub media_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDraft {
+    pub path: String,
+    pub filename: Option<String>,
+    pub mime: String,
+    pub byte_len: u64,
+    pub exif_captured_at: Option<i64>,
+    pub preview_data_url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaData {
+    pub sha256: String,
+    pub mime: String,
+    pub byte_len: u64,
+    pub data_url: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -208,6 +241,60 @@ mod tests {
         assert_eq!(value["failureSeq"], 2);
         assert_eq!(value["failureReason"], "entry hash does not match payload");
         assert!(value.get("entries_checked").is_none());
+    }
+
+    #[test]
+    fn entry_view_derives_fields_from_payload_and_serializes_camel_case() {
+        let entry = Entry {
+            seq: 1,
+            id: "entry-1".into(),
+            room_id: Some("room-1".into()),
+            payload_json: "{}".into(),
+            payload: serde_json::json!({
+                "body": "payload body",
+                "entry_id": "entry-1",
+                "kind": "condition",
+                "media": [],
+                "occurred_at": 1234,
+                "recorded_at": 5678,
+                "room": "Kitchen",
+                "schema": "tenant-evidence/entry/v1",
+                "supersedes_id": "prior-id",
+                "title": "Payload title"
+            }),
+            prev_hash: [0xab; 32],
+            entry_hash: [0xcd; 32],
+            media: vec![tenant_evidence_core::MediaRef {
+                sha256: [0x11; 32],
+                mime: "image/jpeg".into(),
+                byte_len: 7,
+                filename: Some("photo.jpg".into()),
+                exif_captured_at: Some(42),
+            }],
+        };
+        let view = EntryView::from_entry(entry);
+        assert_eq!(view.kind, "condition");
+        assert_eq!(view.title, "Payload title");
+        assert_eq!(view.body, "payload body");
+        assert_eq!(view.occurred_at, Some(1234));
+        assert_eq!(view.recorded_at, 5678);
+        assert_eq!(view.room.as_deref(), Some("Kitchen"));
+        assert_eq!(view.room_id.as_deref(), Some("room-1"));
+        assert_eq!(view.supersedes_id.as_deref(), Some("prior-id"));
+        assert_eq!(view.prev_hash, "ab".repeat(32));
+        assert_eq!(view.entry_hash, "cd".repeat(32));
+        assert_eq!(view.media[0].sha256, "11".repeat(32));
+        let value = serde_json::to_value(&view).unwrap();
+        assert_eq!(value["roomId"], "room-1");
+        assert_eq!(value["occurredAt"], 1234);
+        assert_eq!(value["recordedAt"], 5678);
+        assert_eq!(value["supersedesId"], "prior-id");
+        assert_eq!(value["entryHash"], "cd".repeat(32));
+        assert_eq!(value["prevHash"], "ab".repeat(32));
+        assert_eq!(value["media"][0]["byteLen"], 7);
+        assert_eq!(value["media"][0]["exifCapturedAt"], 42);
+        assert!(value.get("room_id").is_none());
+        assert!(value.get("byte_len").is_none());
     }
 
     #[test]

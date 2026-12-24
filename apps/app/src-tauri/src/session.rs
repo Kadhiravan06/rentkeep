@@ -2,10 +2,17 @@
 //! Every mutation and the export gate fail closed when verification fails.
 
 use crate::error::AppError;
-use crate::views::{EntryView, ReminderView, RoomView, VaultInfo, VaultSnapshot, VerificationView};
+use crate::media::{data_url, inspect_media_file, read_media_file};
+use crate::views::{
+    EntryView, MediaData, MediaDraft, NewEntryInput, ReminderView, RoomView, VaultInfo,
+    VaultSnapshot, VerificationView,
+};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tenant_evidence_core::{Vault, VerificationReport};
+use tenant_evidence_core::{
+    detect_image_mime, from_hex_32, to_hex, EntryKind, NewEntry, Vault, VaultError,
+    VerificationReport,
+};
 
 struct OpenVault {
     vault: Vault,
@@ -158,6 +165,52 @@ impl Session {
 
     pub fn ensure_export_allowed(&mut self) -> Result<(), AppError> {
         self.require_writable()
+    }
+
+    pub fn append_entry(
+        &mut self,
+        input: NewEntryInput,
+        now_ms: i64,
+    ) -> Result<VaultSnapshot, AppError> {
+        self.require_writable()?;
+        let kind = EntryKind::parse(&input.kind)
+            .ok_or_else(|| VaultError::Validation(format!("unknown entry kind: {}", input.kind)))?;
+        let mut media = Vec::with_capacity(input.media_paths.len());
+        for path in &input.media_paths {
+            media.push(read_media_file(path)?);
+        }
+        let new = NewEntry {
+            kind,
+            room_id: input.room_id,
+            title: input.title,
+            body: input.body,
+            occurred_at: input.occurred_at,
+            recorded_at: now_ms,
+            supersedes_id: input.supersedes_id,
+            media,
+        };
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        open.vault.append_entry(new)?;
+        let report = open.vault.verify()?;
+        open.verification = report;
+        self.snapshot()
+    }
+
+    pub fn get_media(&self, sha256_hex: &str) -> Result<MediaData, AppError> {
+        let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        let sha = from_hex_32(sha256_hex).ok_or(VaultError::InvalidHex)?;
+        let bytes = open.vault.get_media(&sha)?;
+        let mime = detect_image_mime(&bytes).unwrap_or("application/octet-stream");
+        Ok(MediaData {
+            sha256: to_hex(&sha),
+            mime: mime.to_string(),
+            byte_len: bytes.len() as u64,
+            data_url: data_url(mime, &bytes),
+        })
+    }
+
+    pub fn inspect_media(&self, paths: &[String]) -> Result<Vec<MediaDraft>, AppError> {
+        paths.iter().map(|path| inspect_media_file(path)).collect()
     }
 }
 
@@ -460,6 +513,250 @@ mod tests {
         assert_eq!(snapshot.info.path, path);
         assert_eq!(snapshot.rooms.len(), 1);
         assert_eq!(snapshot.rooms[0].name, "Kitchen");
+    }
+
+    const JPEG_BYTES: [u8; 7] = [0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3];
+    const JPEG_SHA: &str = "474ebe266cd7f9ed28807fa3fdfe0c04cdb3cef9313cdda5c08b15910fcc8184";
+
+    fn write_file(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> String {
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    fn input(kind: &str, title: &str, media_paths: Vec<String>) -> NewEntryInput {
+        NewEntryInput {
+            kind: kind.to_string(),
+            room_id: None,
+            title: title.to_string(),
+            body: "Wall café".to_string(),
+            occurred_at: None,
+            supersedes_id: None,
+            media_paths,
+        }
+    }
+
+    fn decode_data_url(url: &str) -> (String, Vec<u8>) {
+        use base64::Engine as _;
+        let rest = url.strip_prefix("data:").unwrap();
+        let (meta, payload) = rest.split_once(',').unwrap();
+        let mime = meta.strip_suffix(";base64").unwrap().to_string();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .unwrap();
+        (mime, bytes)
+    }
+
+    #[test]
+    fn append_entry_stores_media_and_payload_derived_view() {
+        let (_dir, path) = temp_vault_path();
+        let media_dir = tempfile::tempdir().unwrap();
+        let photo = write_file(&media_dir, "photo.jpg", &JPEG_BYTES);
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session.add_room("Kitchen").unwrap();
+        let room_id = snapshot.rooms[0].id.clone();
+        let title = "Move-in \"A\"\n😀";
+        let body = "Wall café";
+        let occurred = 1_700_000_000_000;
+        let now = 1_700_000_010_000;
+        let snapshot = session
+            .append_entry(
+                NewEntryInput {
+                    kind: "condition".into(),
+                    room_id: Some(room_id.clone()),
+                    title: title.into(),
+                    body: body.into(),
+                    occurred_at: Some(occurred),
+                    supersedes_id: None,
+                    media_paths: vec![photo.clone()],
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(snapshot.entries.len(), 1);
+        assert_eq!(snapshot.info.entry_count, 1);
+        let entry = &snapshot.entries[0];
+        assert_eq!(entry.seq, 1);
+        assert_eq!(entry.kind, "condition");
+        assert_eq!(entry.title, title);
+        assert_eq!(entry.body, body);
+        assert_eq!(entry.occurred_at, Some(occurred));
+        assert_eq!(entry.recorded_at, now);
+        assert_eq!(entry.room.as_deref(), Some("Kitchen"));
+        assert_eq!(entry.room_id.as_deref(), Some(room_id.as_str()));
+        assert_eq!(entry.supersedes_id, None);
+        assert_eq!(entry.prev_hash, "0".repeat(64));
+        assert_eq!(entry.entry_hash.len(), 64);
+        assert!(entry.entry_hash.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_eq!(entry.media.len(), 1);
+        let media = &entry.media[0];
+        assert_eq!(media.filename.as_deref(), Some("photo.jpg"));
+        assert_eq!(media.mime, "image/jpeg");
+        assert_eq!(media.byte_len, 7);
+        assert_eq!(media.sha256, JPEG_SHA);
+        assert_eq!(media.exif_captured_at, None);
+        assert_eq!(snapshot.info.chain_head, entry.entry_hash);
+        assert!(snapshot.info.verification.ok);
+        assert_eq!(snapshot.info.verification.entries_checked, 1);
+        assert_eq!(snapshot.info.verification.media_checked, 1);
+        assert_eq!(snapshot.info.verification.chain_head, entry.entry_hash);
+        assert!(snapshot.entries_error.is_none());
+    }
+
+    #[test]
+    fn append_entry_dedupes_identical_media_and_rejects_bad_input_atomically() {
+        let (_dir, path) = temp_vault_path();
+        let media_dir = tempfile::tempdir().unwrap();
+        let photo = write_file(&media_dir, "photo.jpg", &JPEG_BYTES);
+        let bad_file = write_file(&media_dir, "notes.jpg", b"hello");
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session.add_room("Kitchen").unwrap();
+        let room_id = snapshot.rooms[0].id.clone();
+        session
+            .append_entry(input("note", "First", vec![photo.clone()]), 2_000)
+            .unwrap();
+        let snapshot = session
+            .append_entry(input("note", "Second", vec![photo.clone()]), 3_000)
+            .unwrap();
+        assert_eq!(snapshot.entries.len(), 2);
+        assert_eq!(
+            snapshot.entries[0].media[0].sha256,
+            snapshot.entries[1].media[0].sha256
+        );
+        let baseline = session.snapshot().unwrap();
+        let sha = baseline.entries[0].media[0].sha256.clone();
+
+        let cases = vec![
+            input("note", "   ", vec![]),
+            input("bogus", "Unknown kind", vec![]),
+            NewEntryInput {
+                kind: "note".into(),
+                room_id: Some("missing".into()),
+                title: "Missing room".into(),
+                body: String::new(),
+                occurred_at: None,
+                supersedes_id: None,
+                media_paths: vec![],
+            },
+            NewEntryInput {
+                kind: "note".into(),
+                room_id: Some(room_id.clone()),
+                title: "Missing superseded".into(),
+                body: String::new(),
+                occurred_at: None,
+                supersedes_id: Some("missing".into()),
+                media_paths: vec![],
+            },
+            input("note", "Bad media", vec![bad_file.clone()]),
+            input(
+                "note",
+                "Missing media",
+                vec!["/nonexistent/photo.jpg".into()],
+            ),
+        ];
+        for (index, case) in cases.into_iter().enumerate() {
+            let result = session.append_entry(case, 4_000);
+            assert!(result.is_err(), "case {index} unexpectedly succeeded");
+            match index {
+                0 => assert!(matches!(
+                    result,
+                    Err(AppError::Vault(VaultError::Validation(_)))
+                )),
+                1 => match result {
+                    Err(AppError::Vault(VaultError::Validation(msg))) => {
+                        assert!(msg.contains("unknown entry kind"), "msg: {msg}");
+                    }
+                    other => panic!("expected unknown kind Validation, got {other:?}"),
+                },
+                2 => assert!(matches!(
+                    result,
+                    Err(AppError::Vault(VaultError::RoomNotFound(_)))
+                )),
+                3 => assert!(matches!(
+                    result,
+                    Err(AppError::Vault(VaultError::SupersedesNotFound(_)))
+                )),
+                4 => match result {
+                    Err(AppError::InvalidMedia(msg)) => {
+                        assert!(msg.contains(&bad_file), "msg: {msg}");
+                    }
+                    other => panic!("expected InvalidMedia, got {other:?}"),
+                },
+                _ => assert!(matches!(result, Err(AppError::Io(_)))),
+            }
+            assert_eq!(session.snapshot().unwrap(), baseline, "case {index}");
+        }
+
+        assert!(matches!(
+            session.get_media("not-hex"),
+            Err(AppError::Vault(VaultError::InvalidHex))
+        ));
+        let missing_sha = "0".repeat(64);
+        assert!(matches!(
+            session.get_media(&missing_sha),
+            Err(AppError::Vault(VaultError::MediaNotFound(_)))
+        ));
+        let data = session.get_media(&sha).unwrap();
+        assert_eq!(data.sha256, sha);
+        assert_eq!(data.mime, "image/jpeg");
+        assert_eq!(data.byte_len, 7);
+        let (mime, decoded) = decode_data_url(&data.data_url);
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(decoded, JPEG_BYTES);
+        assert!(matches!(
+            Session::new().get_media(&sha),
+            Err(AppError::NoVaultOpen)
+        ));
+        let drafts = Session::new().inspect_media(&[photo]).unwrap();
+        assert_eq!(drafts.len(), 1);
+        assert_eq!(drafts[0].mime, "image/jpeg");
+    }
+
+    #[test]
+    fn get_media_and_entries_remain_readable_after_verification_failure() {
+        let (_dir, path) = temp_vault_path();
+        let media_dir = tempfile::tempdir().unwrap();
+        let photo = write_file(&media_dir, "photo.jpg", &JPEG_BYTES);
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session
+            .append_entry(input("condition", "Original title", vec![photo]), 2_000)
+            .unwrap();
+        let sha = snapshot.entries[0].media[0].sha256.clone();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("UPDATE entries SET body='changed' WHERE seq=1", [])
+                .unwrap();
+        }
+        let snapshot = session.verify_vault().unwrap();
+        assert!(snapshot.info.read_only);
+        assert!(!snapshot.info.verification.ok);
+        assert_eq!(snapshot.info.verification.failure_seq, Some(1));
+        assert!(snapshot
+            .info
+            .verification
+            .failure_reason
+            .as_deref()
+            .unwrap()
+            .contains("body"));
+        assert!(snapshot.entries_error.is_none());
+        assert_eq!(snapshot.entries.len(), 1);
+        assert_eq!(snapshot.entries[0].body, "Wall café");
+        let data = session.get_media(&sha).unwrap();
+        assert_eq!(data.byte_len, 7);
+        assert_eq!(decode_data_url(&data.data_url).1, JPEG_BYTES);
+        assert!(matches!(
+            session.append_entry(input("note", "Blocked", vec![]), 3_000),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+        assert_eq!(session.snapshot().unwrap().entries.len(), 1);
+        let stored_body: String = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT body FROM entries WHERE seq=1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored_body, "changed");
     }
 
     #[test]

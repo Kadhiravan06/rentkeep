@@ -5,20 +5,20 @@ Last updated: 2026-12-24
 ## Current
 
 - Milestone: M2 — Desktop app (in progress)
-- Task: M2 Task 3 — session state machine (done); next Task 4 — session entries/media/exif
+- Task: M2 Task 4 — session entries/media/exif (done); next Task 5 — search/reminders/export gate + acceptance test
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 3 — `cargo fmt --all -- --check`, `cargo clippy
+- Last verification: M2 Task 4 — `cargo fmt --all -- --check`, `cargo clippy
   --workspace --all-targets -- -D warnings`, `cargo test --workspace` (51 core unit
-  tests + 11 app unit tests + 3 CLI integration tests, all pass), `npm --prefix apps/app
+  tests + 18 app unit tests + 3 CLI integration tests, all pass), `npm --prefix apps/app
   run check` (0 errors), `npm --prefix apps/app run test` (1 test passes), `npm
   --prefix apps/app run build`, `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Execute M2 Task 4 (`docs/plans/2026-12-24-m2-desktop-app.md`): session entries, media
-import/EXIF, photo fetch and payload-derived views. Run `task-start` for Task 4 and work
+Execute M2 Task 5 (`docs/plans/2026-12-24-m2-desktop-app.md`): session search, reminder
+CRUD, export gate and acceptance integration test. Run `task-start` for Task 5 and work
 test-first.
 Note: `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
@@ -32,6 +32,11 @@ None.
 
 ## Completed
 
+- 2026-12-24: M2 Task 4 — `media.rs` file inspection/validation/EXIF hint/data URLs,
+  `NewEntryInput`/`MediaDraft`/`MediaData` DTOs, `Session::append_entry` (atomic media
+  read + hash-chain append + re-verify), `Session::get_media` (readable read-only),
+  `Session::inspect_media` (works without vault), Tauri commands; payload-authoritative
+  `EntryView`. 18 app unit tests pass.
 - 2026-12-24: M2 Task 3 — app `Session` state machine (open/create/verify, cached
   verification report, fail-closed `require_writable` gate, rooms CRUD, snapshot with
   `entriesError` graceful handling), camelCase IPC DTOs in `views.rs`, `AppError` and
