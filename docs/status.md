@@ -1,26 +1,29 @@
 # Status ledger
 
-Last updated: 2026-12-23
+Last updated: 2026-12-24
 
 ## Current
 
-- Milestone: M1 — Core + CLI (done); next M2 (not yet planned)
-- Task: M1 Task 8 — CLI `verify-vault` (done)
-- Plan file: `docs/plans/2026-12-23-m1-core.md` (M1 complete); next action: write
-  `docs/plans/2026-12-23-m2-*.md` after reading `docs/milestones.md` M2 and
-  `docs/architecture.md`
+- Milestone: M2 — Desktop app (plan written, executing next)
+- Task: none started; execute M2 Task 1
+- Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
+  `m2-desktop-app`)
 - Last commit: see `git log -1`
-- Last verification: `cargo fmt --all -- --check`, `cargo clippy --workspace
-  --all-targets -- -D warnings`, `cargo test --workspace` (45 core unit tests + 3 CLI
-  integration tests, all pass), `./scripts/check-docs.sh` → `docs ok`
+- Last verification: M1 closeout — `cargo fmt --all -- --check`, `cargo clippy
+  --workspace --all-targets -- -D warnings`, `cargo test --workspace` (45 core unit
+  tests + 3 CLI integration tests, all pass), `./scripts/check-docs.sh` → `docs ok`
 
 ## Next action
 
-Write the M2 plan (see `docs/milestones.md` M2 acceptance criteria and
-`docs/architecture.md`). Then execute it task by task with TDD. Note: `just` is not
-installed locally, so run the justfile commands directly
-(`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-`cargo test --workspace`, `./scripts/check-docs.sh`); CI installs `just` and runs
+Execute M2 Task 1 (`docs/plans/2026-12-24-m2-desktop-app.md`): core app-support
+additions (Entry.room_id, reminder update, EXIF hint, ADR 0006). Load the
+`executing-plans` skill, create the SDD workspace/ledger
+(`.superpowers/sdd/2026-12-24-m2-desktop-app/`), run the task-start script, and work
+task by task with TDD. Note: `just` is not installed locally, so run the justfile
+commands directly (`cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace`, frontend `npm --prefix
+apps/app run check|test|build`, `./scripts/check-offline.sh`,
+`./scripts/check-docs.sh`); CI installs Node, runs `npm ci`, installs just, and runs
 `just check`.
 
 ## Blockers
