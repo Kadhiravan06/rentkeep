@@ -6,8 +6,8 @@ Last updated: 2026-12-25
 
 - Milestone: M2 — Desktop app (complete)
 - Task: none (M2 Tasks 1–10 complete); next milestone plan to be written
-- Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
-  `m2-desktop-app`, all complete)
+- Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; all complete,
+  merged locally to `main` at `c257a12`)
 - Last commit: see `git log -1`
 - Last verification: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
   clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
@@ -22,8 +22,8 @@ Last updated: 2026-12-25
 Write the M3 (evidence pack) implementation plan from `docs/design.md`,
 `docs/architecture.md` (evidence pack format / PDF determinism / verify-pack) and
 `docs/milestones.md`, then execute it via `docs/status.md` and `docs/plan.md`.
-Note: M2 branch `m2-desktop-app` is not pushed and no remote exists; ask before any
-push/remote/merge. `just` is not installed locally, so run the justfile commands
+Note: M2 is merged locally on `main` and the feature branch was deleted; nothing is
+pushed and no remote exists, so ask before any push/remote. `just` is not installed locally, so run the justfile commands
 directly (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy
 --workspace --all-targets -- -D warnings`, `cargo test --workspace`, frontend
 `npm --prefix apps/app run check|test|build`, `./scripts/check-docs.sh`); CI installs
@@ -35,6 +35,10 @@ None.
 
 ## Completed
 
+- 2026-12-25: merged `m2-desktop-app` into `main` locally (fast-forward to `c257a12`),
+  reran the full direct-equivalent gate on `main` (all green, 81 frontend tests and
+  Rust suites pass), deleted the merged feature branch, and recorded the merge in this
+  ledger. Nothing pushed; no remote exists.
 - 2026-12-25: M2 whole-branch review fix pass — lenient verification decoding turns
   malformed/non-UTF-8 entry columns into failed reports (`MalformedColumn`) while
   meta/schema errors remain open errors (open validates required tables and meta);
