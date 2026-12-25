@@ -3753,6 +3753,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tempfile",
  "tenant-evidence-core",
+ "tenant-evidence-evidence",
  "thiserror 2.0.24",
 ]
 

@@ -6,7 +6,9 @@ pub mod session;
 pub mod views;
 
 use crate::session::{now_ms, Session};
-use crate::views::{EntryView, MediaData, MediaDraft, NewEntryInput, VaultSnapshot};
+use crate::views::{
+    EntryView, ExportSummaryView, MediaData, MediaDraft, NewEntryInput, VaultSnapshot,
+};
 use std::sync::{Mutex, MutexGuard};
 use tauri::State;
 
@@ -147,6 +149,18 @@ fn delete_reminder(state: State<'_, Mutex<Session>>, id: String) -> Result<Vault
     session.delete_reminder(&id).map_err(|e| e.to_string())
 }
 
+#[tauri::command(async)]
+fn export_evidence_pack(
+    state: State<'_, Mutex<Session>>,
+    export_date: String,
+    parent_dir: String,
+) -> Result<ExportSummaryView, String> {
+    let mut session = lock_session(&state)?;
+    session
+        .export_evidence_pack(&export_date, &parent_dir)
+        .map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -168,7 +182,8 @@ pub fn run() {
             create_reminder,
             update_reminder,
             complete_reminder,
-            delete_reminder
+            delete_reminder,
+            export_evidence_pack
         ])
         .run(tauri::generate_context!())
         .expect("error while running tenant-evidence");

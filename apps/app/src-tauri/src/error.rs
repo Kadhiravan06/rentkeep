@@ -14,5 +14,7 @@ pub enum AppError {
     #[error("{0}")]
     InvalidMedia(String),
     #[error(transparent)]
+    Export(#[from] tenant_evidence_evidence::EvidenceError),
+    #[error(transparent)]
     Io(#[from] std::io::Error),
 }

@@ -5,11 +5,11 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M3 — Evidence pack (in progress)
-- Task: Task 5 — App backend export command and acceptance test (next)
+- Task: Task 6 — Frontend export UI, directory picker and date picker (next)
 - Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` (7 tasks; branch
   `m3-evidence-pack`); previous M2 plan complete and merged locally at `c257a12`
 - Last commit: see `git log -1`
-- Last verification: Task 4 — CLI tests 6 pass (3 verify_vault + 3 verify_pack), CLI clippy clean. Prior: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
+- Last verification: Task 5 — app 31 unit + 1 acceptance tests pass; workspace clippy clean; `offline ok`; `docs ok`. Prior: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
   clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
   (0 errors/warnings); `npm --prefix apps/app run test` (81 tests pass across 13 files);
   `npm --prefix apps/app run build` (succeeds); `cargo clippy --workspace --all-targets
@@ -35,6 +35,7 @@ None.
 
 ## Completed
 
+- 2026-12-25: M3 Task 5 — app backend export: `AppError::Export`, `ExportSummaryView`, `Session::export_evidence_pack` gated by `ensure_export_allowed`, Tauri `export_evidence_pack(exportDate, parentDir)` command registered, session/acceptance tests including real-vault reproducible export + CLI-verifiable pack + read-only refusal with no folder created. 31 app unit + 1 acceptance tests pass; workspace clippy clean.
 - 2026-12-25: M3 Task 4 — CLI `verify-pack <pack-dir>` prints `OK: ...` (exit 0), `FAIL at <location>: <reason>` (exit 1), or `error: ...` on stderr (exit 2); CLI depends on evidence crate and has integration tests for clean/tampered/missing paths. 6 CLI tests pass; clippy clean.
 - 2026-12-25: M3 Task 3 — `pack.rs`: `write_pack` (verify gate, target refusal/cleanup, manifest/PDF/media layout, summary) and standalone `verify_pack` (canonical manifest, chain/payload/structural/media chain checks, media bytes/hash/length, PDF existence, deterministic first failure). 18 evidence tests pass; clippy clean.
 - 2026-12-25: M3 Task 2 — deterministic PDF renderer (`pdf.rs`): custom PDF writer with fixed objects/Info/ID, Courier fonts, WinAnsi fallback, wrapped text, page breaks/footers, Flate RGB previews (max 640px) with placeholders for undecodable/missing media, UTC ms formatter, exact required wording. 11 evidence tests pass; clippy clean.

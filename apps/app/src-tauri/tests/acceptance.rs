@@ -123,6 +123,43 @@ fn desktop_backend_acceptance_flow() {
     assert_eq!(found.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
 
     let head_before_tamper = snapshot.info.chain_head.clone();
+
+    let export_parent_a = tempfile::tempdir().unwrap();
+    let export_parent_b = tempfile::tempdir().unwrap();
+    let pack_a = session
+        .export_evidence_pack("2026-12-25", &export_parent_a.path().to_string_lossy())
+        .unwrap();
+    let pack_b = session
+        .export_evidence_pack("2026-12-25", &export_parent_b.path().to_string_lossy())
+        .unwrap();
+    assert!(pack_a.path.ends_with("evidence-pack-2026-12-25"));
+    assert_eq!(pack_a.export_date, "2026-12-25");
+    assert_eq!(pack_a.entry_count, 2);
+    assert_eq!(pack_a.media_count, 1);
+    assert_eq!(pack_a.chain_head, head_before_tamper);
+    assert_eq!(pack_a.manifest_sha256.len(), 64);
+    for pack in [&pack_a, &pack_b] {
+        let pack_path = std::path::Path::new(&pack.path);
+        assert!(pack_path.join("manifest.json").is_file());
+        assert!(pack_path.join("evidence-pack.pdf").is_file());
+        assert_eq!(
+            std::fs::read(pack_path.join("media").join(&photo_sha)).unwrap(),
+            JPEG_BYTES
+        );
+        assert!(tenant_evidence_evidence::verify_pack(pack_path).unwrap().ok);
+    }
+    let pack_a_path = std::path::Path::new(&pack_a.path);
+    let pack_b_path = std::path::Path::new(&pack_b.path);
+    assert_eq!(
+        std::fs::read(pack_a_path.join("manifest.json")).unwrap(),
+        std::fs::read(pack_b_path.join("manifest.json")).unwrap()
+    );
+    assert_eq!(
+        std::fs::read(pack_a_path.join("evidence-pack.pdf")).unwrap(),
+        std::fs::read(pack_b_path.join("evidence-pack.pdf")).unwrap()
+    );
+    assert_eq!(pack_a.manifest_sha256, pack_b.manifest_sha256);
+
     {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute("UPDATE entries SET body='changed' WHERE seq=1", [])
@@ -184,6 +221,15 @@ fn desktop_backend_acceptance_flow() {
         session.ensure_export_allowed(),
         Err(AppError::ReadOnly { seq: 1, .. })
     ));
+    let blocked_parent = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        session.export_evidence_pack("2026-12-25", &blocked_parent.path().to_string_lossy()),
+        Err(AppError::ReadOnly { seq: 1, .. })
+    ));
+    assert!(!blocked_parent
+        .path()
+        .join("evidence-pack-2026-12-25")
+        .exists());
 
     let snapshot = session.snapshot().unwrap();
     assert_eq!(snapshot.info.entry_count, 2);

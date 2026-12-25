@@ -6,8 +6,8 @@ use crate::media::{
     data_url, inspect_media_file, read_media_file, MAX_MEDIA_BYTES, MAX_MEDIA_PATHS,
 };
 use crate::views::{
-    EntryView, MediaData, MediaDraft, NewEntryInput, ReminderView, RoomView, VaultInfo,
-    VaultSnapshot, VerificationView,
+    EntryView, ExportSummaryView, MediaData, MediaDraft, NewEntryInput, ReminderView, RoomView,
+    VaultInfo, VaultSnapshot, VerificationView,
 };
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -210,6 +210,18 @@ impl Session {
 
     pub fn ensure_export_allowed(&mut self) -> Result<(), AppError> {
         self.require_writable()
+    }
+
+    pub fn export_evidence_pack(
+        &mut self,
+        export_date: &str,
+        parent_dir: &str,
+    ) -> Result<ExportSummaryView, AppError> {
+        self.ensure_export_allowed()?;
+        let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        let summary =
+            tenant_evidence_evidence::write_pack(&open.vault, export_date, Path::new(parent_dir))?;
+        Ok(summary.into())
     }
 
     pub fn append_entry(
@@ -1354,5 +1366,125 @@ mod tests {
         ));
         session.close_vault();
         assert!(session.inspect_media(&[]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn export_evidence_pack_creates_pack_and_verifies() {
+        let (_dir, path) = temp_vault_path();
+        let media_dir = tempfile::tempdir().unwrap();
+        let photo = write_file(&media_dir, "photo.jpg", &JPEG_BYTES);
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let snapshot = session
+            .append_entry(input("condition", "Leaking tap", vec![photo]), 2_000)
+            .unwrap();
+        let chain_head = snapshot.info.chain_head.clone();
+        assert_eq!(snapshot.entries[0].media[0].sha256, JPEG_SHA);
+
+        let parent_a = tempfile::tempdir().unwrap();
+        let parent_b = tempfile::tempdir().unwrap();
+        let first = session
+            .export_evidence_pack("2026-12-25", &parent_a.path().to_string_lossy())
+            .unwrap();
+        assert!(first.path.ends_with("evidence-pack-2026-12-25"));
+        assert_eq!(first.export_date, "2026-12-25");
+        assert_eq!(first.entry_count, 1);
+        assert_eq!(first.media_count, 1);
+        assert_eq!(first.chain_head, chain_head);
+        assert_eq!(first.manifest_sha256.len(), 64);
+        let first_path = std::path::Path::new(&first.path);
+        assert!(first_path.join("manifest.json").is_file());
+        assert!(first_path.join("evidence-pack.pdf").is_file());
+        assert_eq!(
+            std::fs::read(first_path.join("media").join(JPEG_SHA)).unwrap(),
+            JPEG_BYTES
+        );
+        assert!(
+            tenant_evidence_evidence::verify_pack(first_path)
+                .unwrap()
+                .ok
+        );
+
+        let after = session.snapshot().unwrap();
+        assert_eq!(after.info.chain_head, chain_head);
+        assert!(!after.info.read_only);
+        assert!(after.info.verification.ok);
+
+        let second = session
+            .export_evidence_pack("2026-12-25", &parent_b.path().to_string_lossy())
+            .unwrap();
+        let second_path = std::path::Path::new(&second.path);
+        assert_eq!(
+            std::fs::read(first_path.join("manifest.json")).unwrap(),
+            std::fs::read(second_path.join("manifest.json")).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(first_path.join("evidence-pack.pdf")).unwrap(),
+            std::fs::read(second_path.join("evidence-pack.pdf")).unwrap()
+        );
+        assert_eq!(first.manifest_sha256, second.manifest_sha256);
+    }
+
+    #[test]
+    fn export_evidence_pack_blocks_read_only_invalid_date_and_existing_target() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        session
+            .append_entry(input("note", "Leaking tap", vec![]), 2_000)
+            .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("UPDATE entries SET title='Tampered' WHERE seq=1", [])
+                .unwrap();
+        }
+        let blocked_parent = tempfile::tempdir().unwrap();
+        let blocked_parent_str = blocked_parent.path().to_string_lossy().into_owned();
+        assert!(matches!(
+            session.export_evidence_pack("2026-12-25", &blocked_parent_str),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+        assert!(!blocked_parent
+            .path()
+            .join("evidence-pack-2026-12-25")
+            .exists());
+
+        let (_dir2, path2) = temp_vault_path();
+        let mut clean = Session::new();
+        clean.create_vault(&path2, 1_000).unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let parent_str = parent.path().to_string_lossy().into_owned();
+        assert!(matches!(
+            clean.export_evidence_pack("2026-02-29", &parent_str),
+            Err(AppError::Export(
+                tenant_evidence_evidence::EvidenceError::InvalidExportDate(_)
+            ))
+        ));
+        assert!(!parent.path().join("evidence-pack-2026-02-29").exists());
+
+        let target = parent.path().join("evidence-pack-2026-12-25");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("marker.txt"), b"keep").unwrap();
+        assert!(matches!(
+            clean.export_evidence_pack("2026-12-25", &parent_str),
+            Err(AppError::Export(
+                tenant_evidence_evidence::EvidenceError::ExportExists(_)
+            ))
+        ));
+        assert_eq!(std::fs::read(target.join("marker.txt")).unwrap(), b"keep");
+
+        let missing_parent = parent.path().join("does-not-exist");
+        let missing_str = missing_parent.to_string_lossy().into_owned();
+        assert!(matches!(
+            clean.export_evidence_pack("2026-12-25", &missing_str),
+            Err(AppError::Export(
+                tenant_evidence_evidence::EvidenceError::NotADirectory(_)
+            ))
+        ));
+
+        assert!(matches!(
+            Session::new().export_evidence_pack("2026-12-25", &parent.path().to_string_lossy()),
+            Err(AppError::NoVaultOpen)
+        ));
     }
 }

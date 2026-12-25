@@ -26,6 +26,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-notification = "2"
 tenant-evidence-core = { path = "../../../crates/core" }
+tenant-evidence-evidence = { path = "../../../crates/evidence" }
 thiserror = "2"
 
 [dev-dependencies]

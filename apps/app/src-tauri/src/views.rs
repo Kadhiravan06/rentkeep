@@ -207,6 +207,30 @@ pub struct VaultSnapshot {
     pub reminders: Vec<ReminderView>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSummaryView {
+    pub path: String,
+    pub export_date: String,
+    pub entry_count: u64,
+    pub media_count: u64,
+    pub chain_head: String,
+    pub manifest_sha256: String,
+}
+
+impl From<tenant_evidence_evidence::PackSummary> for ExportSummaryView {
+    fn from(summary: tenant_evidence_evidence::PackSummary) -> Self {
+        Self {
+            path: summary.path.to_string_lossy().into_owned(),
+            export_date: summary.export_date,
+            entry_count: summary.entry_count,
+            media_count: summary.media_count,
+            chain_head: summary.chain_head,
+            manifest_sha256: summary.manifest_sha256,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +333,27 @@ mod tests {
         assert_eq!(value["name"], "Kitchen");
         assert_eq!(value["sortOrder"], 0);
         assert!(value.get("sort_order").is_none());
+    }
+
+    #[test]
+    fn export_summary_view_serializes_camel_case() {
+        let summary = tenant_evidence_evidence::PackSummary {
+            path: std::path::PathBuf::from("/tmp/exports/evidence-pack-2026-12-25"),
+            export_date: "2026-12-25".to_string(),
+            entry_count: 2,
+            media_count: 1,
+            chain_head: "ab".repeat(32),
+            manifest_sha256: "cd".repeat(32),
+        };
+        let value = serde_json::to_value(ExportSummaryView::from(summary)).unwrap();
+        assert_eq!(value["path"], "/tmp/exports/evidence-pack-2026-12-25");
+        assert_eq!(value["exportDate"], "2026-12-25");
+        assert_eq!(value["entryCount"], 2);
+        assert_eq!(value["mediaCount"], 1);
+        assert_eq!(value["chainHead"], "ab".repeat(32));
+        assert_eq!(value["manifestSha256"], "cd".repeat(32));
+        assert!(value.get("export_date").is_none());
+        assert!(value.get("entry_count").is_none());
+        assert!(value.get("manifest_sha256").is_none());
     }
 }
