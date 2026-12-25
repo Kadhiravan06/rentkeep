@@ -12,7 +12,7 @@ after the previous one passes, from the same spec.
 | M0 Bootstrap | [`docs/plans/2026-12-23-m0-bootstrap.md`](plans/2026-12-23-m0-bootstrap.md) | complete |
 | M1 Core + CLI | [`docs/plans/2026-12-23-m1-core.md`](plans/2026-12-23-m1-core.md) | complete |
 | M2 Desktop app | [`docs/plans/2026-12-24-m2-desktop-app.md`](plans/2026-12-24-m2-desktop-app.md) | complete |
-| M3 Evidence pack | to be written before starting | pending |
+| M3 Evidence pack | [`docs/plans/2026-12-25-m3-evidence-pack.md`](plans/2026-12-25-m3-evidence-pack.md) | in progress |
 | M4 Android | to be written before starting | pending |
 | M5 Release | to be written before starting | pending |
 

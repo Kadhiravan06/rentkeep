@@ -4,10 +4,10 @@ Last updated: 2026-12-25
 
 ## Current
 
-- Milestone: M2 — Desktop app (complete)
-- Task: none (M2 Tasks 1–10 complete); next milestone plan to be written
-- Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; all complete,
-  merged locally to `main` at `c257a12`)
+- Milestone: M3 — Evidence pack (in progress)
+- Task: Task 1 — Evidence crate manifest v1 and shared error type (next)
+- Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` (7 tasks; branch
+  `m3-evidence-pack`); previous M2 plan complete and merged locally at `c257a12`
 - Last commit: see `git log -1`
 - Last verification: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
   clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
@@ -19,9 +19,9 @@ Last updated: 2026-12-25
 
 ## Next action
 
-Write the M3 (evidence pack) implementation plan from `docs/design.md`,
-`docs/architecture.md` (evidence pack format / PDF determinism / verify-pack) and
-`docs/milestones.md`, then execute it via `docs/status.md` and `docs/plan.md`.
+Execute `docs/plans/2026-12-25-m3-evidence-pack.md` task by task on branch
+`m3-evidence-pack` (M3 evidence pack manifest, deterministic PDF, pack writer/verifier,
+`verify-pack` CLI, app export command/date-picker UI, docs/final gate).
 Note: M2 is merged locally on `main` and the feature branch was deleted; nothing is
 pushed and no remote exists, so ask before any push/remote. `just` is not installed locally, so run the justfile commands
 directly (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy
@@ -35,6 +35,8 @@ None.
 
 ## Completed
 
+- 2026-12-25: wrote M3 evidence-pack implementation plan (Tasks 1–7), indexed it in
+  `docs/plan.md`, created branch `m3-evidence-pack`, and recorded ADR 0007 scope.
 - 2026-12-25: merged `m2-desktop-app` into `main` locally (fast-forward to `c257a12`),
   reran the full direct-equivalent gate on `main` (all green, 81 frontend tests and
   Rust suites pass), deleted the merged feature branch, and recorded the merge in this
