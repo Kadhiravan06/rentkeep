@@ -81,9 +81,12 @@ attempted external origin is also blocked by the Tauri CSP.
    - Expected: thumbnail preview, filename and byte size appear, with a **Remove**
      button per photo.
    - If the photo has EXIF `DateTimeOriginal` and **Occurred at** was empty, that field is
-     prefilled with the capture time (interpreted as UTC) and the note *Capture time
-     prefilled from photo EXIF; edit if needed.* is shown. Edit the time if desired. The
-     original photo bytes are never rewritten.
+     prefilled with the capture time (camera time has no timezone; treated as UTC and
+     converted to your local time) and the note *Capture time prefilled from photo EXIF
+     (camera time has no timezone; treated as UTC and converted to your local time); edit
+     if needed.* is shown. Edit the time if desired. The original photo bytes are never
+     rewritten. Files over 25 MB are rejected clearly and left untouched; more than 20
+     photos per entry are rejected.
    - Click **Save entry**. Expected: the form closes and the timeline shows entry `#1`
      with kind badge *Condition*, title, `Kitchen`, recorded time, `1 photos` and a short
      hash.
@@ -105,11 +108,13 @@ attempted external origin is also blocked by the Tauri CSP.
 
 6. **View entry detail**
    - Click `#1 Leaking tap` in the timeline (or from search).
-   - Expected: title, kind, room, body, recorded time and occurred time (if set), plus
-     **Previous hash** and **Entry hash** in full lowercase monospace hex. The entry hash
-     matches the chain head shown in the header for the latest entry.
+   - Expected: title, kind, room, body, recorded time and occurred time (if set; shown
+     with the local UTC offset, e.g. `(UTC+00:00)`), plus **Previous hash** and **Entry
+     hash** in full lowercase monospace hex. The entry hash matches the chain head shown
+     in the header for the latest entry.
    - The photo loads from the vault with its filename (or `Entry photo`), byte size,
-     lowercase sha256, and an `EXIF capture hint` line if present.
+     lowercase sha256, and an explicit UTC `EXIF capture hint (camera time treated as
+     UTC)` line if present.
    - Click **Close detail**.
 
 7. **Search**
@@ -168,7 +173,9 @@ attempted external origin is also blocked by the Tauri CSP.
       #1 shows its original body `Kitchen sink drips`, not the tampered column), entry
       detail still shows hashes and the photo still loads, and Search returns results
       including entry #1. Clicking **Re-verify** (banner or header) reports the same
-      failure; the vault is never silently repaired or rewritten.
+      failure; the vault is never silently repaired or rewritten. (If instead the stored
+      chain head is altered, the banner uses vault-level wording without an entry number:
+      *Verification failed: chain head does not match the last entry…*.)
     - Delete the tampered test vault when finished.
 
 11. **Wording check**

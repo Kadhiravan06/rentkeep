@@ -19,6 +19,24 @@ describe('VerificationBanner', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('shows vault-level wording for a chain-head failure at seq 0', () => {
+    render(VerificationBanner, {
+      props: {
+        verification: makeVerification({
+          ok: false,
+          failureSeq: 0,
+          failureReason: 'chain head does not match the last entry',
+        }),
+        onrecheck: vi.fn(),
+      },
+    });
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain(
+      'Verification failed: chain head does not match the last entry.',
+    );
+    expect(alert.textContent).not.toContain('entry 0');
+  });
+
   it('shows a failure alert with read-only wording and no dismiss', async () => {
     const onrecheck = vi.fn();
     render(VerificationBanner, {

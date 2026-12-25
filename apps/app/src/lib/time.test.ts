@@ -3,15 +3,56 @@ import {
   datetimeLocalToMs,
   formatBytes,
   formatTimestamp,
+  formatUtcTimestamp,
   msToDatetimeLocal,
 } from './time';
 
 describe('time helpers', () => {
   const ms = new Date(2026, 11, 24, 9, 5).getTime();
 
-  it('formats local timestamps', () => {
-    expect(formatTimestamp(ms)).toBe('2026-12-24 09:05');
+  it('formats local timestamps with their UTC offset', () => {
+    const offsetMinutes = -new Date(ms).getTimezoneOffset();
+    const sign = offsetMinutes >= 0 ? '+' : '-';
+    const abs = Math.abs(offsetMinutes);
+    const offset = `UTC${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(
+      abs % 60,
+    ).padStart(2, '0')}`;
+    expect(formatTimestamp(ms)).toBe(`2026-12-24 09:05 (${offset})`);
     expect(formatTimestamp(Number.NaN)).toBe('—');
+  });
+
+  it('formats EXIF capture hints explicitly as UTC', () => {
+    expect(formatUtcTimestamp(1_798_103_130_000)).toBe('2026-12-24 09:05 UTC');
+    expect(formatUtcTimestamp(Number.NaN)).toBe('—');
+  });
+
+  it('uses the timestamp timezone across offsets and DST', () => {
+    const env = (
+      globalThis as {
+        process?: { env: Record<string, string | undefined> };
+      }
+    ).process?.env;
+    if (!env) {
+      throw new Error('process.env is unavailable in this test runtime');
+    }
+    const original = env.TZ;
+    try {
+      env.TZ = 'America/New_York';
+      expect(formatTimestamp(1_798_103_130_000)).toBe(
+        '2026-12-24 04:05 (UTC-05:00)',
+      );
+      expect(formatUtcTimestamp(1_798_103_130_000)).toBe('2026-12-24 09:05 UTC');
+      const summer = Date.UTC(2026, 6, 1, 12, 0, 0);
+      expect(formatTimestamp(summer)).toBe('2026-07-01 08:00 (UTC-04:00)');
+      expect(datetimeLocalToMs('2026-03-08T02:30')).toBeNull();
+      expect(datetimeLocalToMs('2026-03-08T03:30')).not.toBeNull();
+    } finally {
+      if (original === undefined) {
+        delete env.TZ;
+      } else {
+        env.TZ = original;
+      }
+    }
   });
 
   it('round-trips datetime-local values', () => {

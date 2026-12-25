@@ -1,7 +1,7 @@
 <script lang="ts">
   import { getMedia } from '../lib/api';
   import { kindLabel } from '../lib/filters';
-  import { formatBytes, formatTimestamp } from '../lib/time';
+  import { formatBytes, formatTimestamp, formatUtcTimestamp } from '../lib/time';
   import type { EntryView } from '../lib/types';
 
   let { entry, onclose }: { entry: EntryView; onclose: () => void } = $props();
@@ -118,7 +118,7 @@
             <span>{formatBytes(media.byteLen)}</span>
             <code class="hash">{media.sha256}</code>
             {#if media.exifCapturedAt !== null}
-              <span>EXIF capture hint: {formatTimestamp(media.exifCapturedAt)}</span>
+              <span>EXIF capture hint (camera time treated as UTC): {formatUtcTimestamp(media.exifCapturedAt)}</span>
             {/if}
           </div>
         </li>

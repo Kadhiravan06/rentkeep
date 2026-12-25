@@ -55,20 +55,34 @@
   }
 
   async function handleOpen(): Promise<void> {
-    const path = await dialogs.pickVaultToOpen();
-    if (path) {
-      await openPath(path);
-    }
-  }
-
-  async function handleCreate(): Promise<void> {
-    const path = await dialogs.pickVaultToCreate();
-    if (!path) {
+    if (busy) {
       return;
     }
     busy = true;
     error = null;
     try {
+      const path = await dialogs.pickVaultToOpen();
+      if (path) {
+        await openPath(path);
+      }
+    } catch (err) {
+      error = messageOf(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleCreate(): Promise<void> {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    try {
+      const path = await dialogs.pickVaultToCreate();
+      if (!path) {
+        return;
+      }
       snapshot = await api.createVault(path);
       localStorage.setItem(LAST_VAULT_KEY, path);
       activeTab = 'timeline';

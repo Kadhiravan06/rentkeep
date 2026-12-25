@@ -1,6 +1,6 @@
 # Status ledger
 
-Last updated: 2026-12-24
+Last updated: 2026-12-25
 
 ## Current
 
@@ -9,13 +9,13 @@ Last updated: 2026-12-24
 - Plan file: `docs/plans/2026-12-24-m2-desktop-app.md` (10 tasks; branch
   `m2-desktop-app`, all complete)
 - Last commit: see `git log -1`
-- Last verification: M2 Task 10 full gate — `cargo fmt --all -- --check` clean;
-  `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
-  (0 errors/warnings); `npm --prefix apps/app run test` (74 tests pass across 13 files);
+- Last verification: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
+  clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
+  (0 errors/warnings); `npm --prefix apps/app run test` (81 tests pass across 13 files);
   `npm --prefix apps/app run build` (succeeds); `cargo clippy --workspace --all-targets
-  -- -D warnings` clean; `cargo test --workspace` (24 app unit + 1 acceptance + 51 core
+  -- -D warnings` clean; `cargo test --workspace` (28 app unit + 1 acceptance + 54 core
   unit + 3 CLI tests pass); `cargo build -p tenant-evidence-app` succeeds;
-  `./scripts/check-docs.sh` → `docs ok`
+  `./scripts/check-docs.sh` → `docs ok`. Prior M2 Task 10 full gate also passed.
 
 ## Next action
 
@@ -35,6 +35,17 @@ None.
 
 ## Completed
 
+- 2026-12-25: M2 whole-branch review fix pass — lenient verification decoding turns
+  malformed/non-UTF-8 entry columns into failed reports (`MalformedColumn`) while
+  meta/schema errors remain open errors (open validates required tables and meta);
+  open/create snapshot candidate before replacing session; `entryCount` counts rows;
+  chain-head/post-write verification errors are vault-level (`failureSeq 0`, read-only
+  wording); media limits (25 MB/file, 20 paths, `get_media` preview cap); UI labels local
+  timestamps with UTC offset and EXIF hints as UTC with explicit timezone note; dedupe
+  photo drafts and guard overlapping pickers; guard overlapping searches; catch dialog
+  rejections; vault-level banner wording; stale photo response and timezone/DST tests.
+  M3 follow-up recorded in progress ledger: enforce `ensure_export_allowed` in the real
+  backend export command and clear the M2 export placeholder on re-verify.
 - 2026-12-24: M2 Task 10 — `scripts/check-offline.sh` source network audit wired into
   `just check`; `docs/manual-test-m2.md` full desktop smoke/tamper script; architecture
   app/UI section updated (command surface, read-only gate, EXIF/media policy, offline

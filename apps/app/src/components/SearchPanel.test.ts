@@ -61,6 +61,28 @@ describe('SearchPanel', () => {
     expect(await screen.findByText('No results.')).toBeTruthy();
   });
 
+  it('ignores overlapping submits until the active search resolves', async () => {
+    let resolveSearch!: (entries: typeof entry[]) => void;
+    const onsearch = vi.fn().mockReturnValue(
+      new Promise<typeof entry[]>((resolve) => {
+        resolveSearch = resolve;
+      }),
+    );
+    render(SearchPanel, { props: { onsearch, onselect: vi.fn() } });
+    const input = screen.getByLabelText('Search timeline') as HTMLInputElement;
+    await fireEvent.input(input, { target: { value: 'tap' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onsearch).toHaveBeenCalledTimes(1);
+
+    await fireEvent.input(input, { target: { value: '   ' } });
+    await fireEvent.submit(screen.getByRole('searchbox').closest('form')!);
+    expect(onsearch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('No results.')).toBeNull();
+
+    resolveSearch([entry]);
+    expect(await screen.findByText('Leaking tap')).toBeTruthy();
+  });
+
   it('shows an error alert when the search rejects', async () => {
     const onsearch = vi.fn().mockRejectedValue(new Error('search failed'));
     render(SearchPanel, { props: { onsearch, onselect: vi.fn() } });

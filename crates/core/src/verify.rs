@@ -4,22 +4,53 @@ use crate::canonical::canonical_json;
 use crate::chain::{entry_hash, from_hex_32, GENESIS_PREV_HASH};
 use crate::model::{ChainError, VaultError, VerificationReport, VerifyFailure};
 use crate::store::Vault;
+use rusqlite::types::ValueRef;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 struct RawEntry {
     seq: i64,
-    id: String,
-    kind: String,
-    title: String,
-    body: String,
-    occurred_at: Option<i64>,
-    recorded_at: i64,
-    payload_json: String,
-    prev_hash: Vec<u8>,
-    entry_hash: Vec<u8>,
-    supersedes_id: Option<String>,
+    id: Option<String>,
+    kind: Option<String>,
+    title: Option<String>,
+    body: Option<String>,
+    occurred_at: Option<Option<i64>>,
+    recorded_at: Option<i64>,
+    payload_json: Option<String>,
+    prev_hash: Option<Vec<u8>>,
+    entry_hash: Option<Vec<u8>>,
+    supersedes_id: Option<Option<String>>,
+}
+
+fn text_ref(value: ValueRef<'_>) -> Option<String> {
+    match value {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_string),
+        _ => None,
+    }
+}
+
+fn blob_ref(value: ValueRef<'_>) -> Option<Vec<u8>> {
+    match value {
+        ValueRef::Blob(bytes) => Some(bytes.to_vec()),
+        _ => None,
+    }
+}
+
+fn nullable_int(value: ValueRef<'_>) -> Option<Option<i64>> {
+    match value {
+        ValueRef::Null => Some(None),
+        ValueRef::Integer(value) => Some(Some(value)),
+        _ => None,
+    }
+}
+
+fn nullable_text(value: ValueRef<'_>) -> Option<Option<String>> {
+    match value {
+        ValueRef::Null => Some(None),
+        ValueRef::Text(_) => Some(text_ref(value)),
+        _ => None,
+    }
 }
 
 fn fail(
@@ -48,16 +79,19 @@ impl Vault {
             let rows = stmt.query_map([], |row| {
                 Ok(RawEntry {
                     seq: row.get(0)?,
-                    id: row.get(1)?,
-                    kind: row.get(2)?,
-                    title: row.get(3)?,
-                    body: row.get(4)?,
-                    occurred_at: row.get(5)?,
-                    recorded_at: row.get(6)?,
-                    payload_json: row.get(7)?,
-                    prev_hash: row.get(8)?,
-                    entry_hash: row.get(9)?,
-                    supersedes_id: row.get(10)?,
+                    id: text_ref(row.get_ref(1)?),
+                    kind: text_ref(row.get_ref(2)?),
+                    title: text_ref(row.get_ref(3)?),
+                    body: text_ref(row.get_ref(4)?),
+                    occurred_at: nullable_int(row.get_ref(5)?),
+                    recorded_at: match row.get_ref(6)? {
+                        ValueRef::Integer(value) => Some(value),
+                        _ => None,
+                    },
+                    payload_json: text_ref(row.get_ref(7)?),
+                    prev_hash: blob_ref(row.get_ref(8)?),
+                    entry_hash: blob_ref(row.get_ref(9)?),
+                    supersedes_id: nullable_text(row.get_ref(10)?),
                 })
             })?;
             rows.collect::<Result<Vec<_>, _>>()?
@@ -68,6 +102,15 @@ impl Vault {
         let mut media_checked: u64 = 0;
 
         for (expected_seq, row) in (1_i64..).zip(raw) {
+            let malformed = |field: &'static str| {
+                fail(
+                    entries_checked,
+                    media_checked,
+                    expected_prev,
+                    row.seq,
+                    VerifyFailure::MalformedColumn { field },
+                )
+            };
             if row.seq != expected_seq {
                 return Ok(fail(
                     entries_checked,
@@ -80,7 +123,11 @@ impl Vault {
                     },
                 ));
             }
-            if row.prev_hash.as_slice() != expected_prev.as_slice() {
+            let prev_hash = match row.prev_hash.as_deref() {
+                Some(hash) if hash.len() == 32 => hash,
+                _ => return Ok(malformed("prev_hash")),
+            };
+            if prev_hash != expected_prev.as_slice() {
                 return Ok(fail(
                     entries_checked,
                     media_checked,
@@ -89,7 +136,11 @@ impl Vault {
                     VerifyFailure::PrevHashMismatch,
                 ));
             }
-            let payload: Value = match serde_json::from_str(&row.payload_json) {
+            let payload_json = match row.payload_json.as_deref() {
+                Some(json) => json,
+                None => return Ok(malformed("payload_json")),
+            };
+            let payload: Value = match serde_json::from_str(payload_json) {
                 Ok(v) => v,
                 Err(_) => {
                     return Ok(fail(
@@ -113,7 +164,7 @@ impl Vault {
                     ));
                 }
             };
-            if canon != row.payload_json.as_bytes() {
+            if canon != payload_json.as_bytes() {
                 return Ok(fail(
                     entries_checked,
                     media_checked,
@@ -132,16 +183,32 @@ impl Vault {
                     VerifyFailure::ColumnMismatch { field },
                 )
             };
-            if payload.get("entry_id").and_then(Value::as_str) != Some(row.id.as_str()) {
+            let id = match row.id.as_deref() {
+                Some(value) => value,
+                None => return Ok(malformed("id")),
+            };
+            if payload.get("entry_id").and_then(Value::as_str) != Some(id) {
                 return Ok(mismatch("id"));
             }
-            if payload.get("kind").and_then(Value::as_str) != Some(row.kind.as_str()) {
+            let kind = match row.kind.as_deref() {
+                Some(value) => value,
+                None => return Ok(malformed("kind")),
+            };
+            if payload.get("kind").and_then(Value::as_str) != Some(kind) {
                 return Ok(mismatch("kind"));
             }
-            if payload.get("title").and_then(Value::as_str) != Some(row.title.as_str()) {
+            let title = match row.title.as_deref() {
+                Some(value) => value,
+                None => return Ok(malformed("title")),
+            };
+            if payload.get("title").and_then(Value::as_str) != Some(title) {
                 return Ok(mismatch("title"));
             }
-            if payload.get("body").and_then(Value::as_str) != Some(row.body.as_str()) {
+            let body = match row.body.as_deref() {
+                Some(value) => value,
+                None => return Ok(malformed("body")),
+            };
+            if payload.get("body").and_then(Value::as_str) != Some(body) {
                 return Ok(mismatch("body"));
             }
             let payload_occurred = match payload.get("occurred_at") {
@@ -149,10 +216,18 @@ impl Vault {
                 Some(v) => v.as_i64().map(Some),
                 None => None,
             };
-            if payload_occurred != Some(row.occurred_at) {
+            let stored_occurred = match row.occurred_at {
+                Some(value) => value,
+                None => return Ok(malformed("occurred_at")),
+            };
+            if payload_occurred != Some(stored_occurred) {
                 return Ok(mismatch("occurred_at"));
             }
-            if payload.get("recorded_at").and_then(Value::as_i64) != Some(row.recorded_at) {
+            let recorded_at = match row.recorded_at {
+                Some(value) => value,
+                None => return Ok(malformed("recorded_at")),
+            };
+            if payload.get("recorded_at").and_then(Value::as_i64) != Some(recorded_at) {
                 return Ok(mismatch("recorded_at"));
             }
             let payload_supersedes = match payload.get("supersedes_id") {
@@ -160,12 +235,20 @@ impl Vault {
                 Some(Value::String(s)) => Some(Some(s.as_str())),
                 _ => None,
             };
-            if payload_supersedes != Some(row.supersedes_id.as_deref()) {
+            let stored_supersedes = match row.supersedes_id.as_ref() {
+                Some(value) => value.as_deref(),
+                None => return Ok(malformed("supersedes_id")),
+            };
+            if payload_supersedes != Some(stored_supersedes) {
                 return Ok(mismatch("supersedes_id"));
             }
 
             let computed = entry_hash(&expected_prev, &canon);
-            if row.entry_hash.as_slice() != computed.as_slice() {
+            let entry_hash_stored = match row.entry_hash.as_deref() {
+                Some(hash) if hash.len() == 32 => hash,
+                _ => return Ok(malformed("entry_hash")),
+            };
+            if entry_hash_stored != computed.as_slice() {
                 return Ok(fail(
                     entries_checked,
                     media_checked,
@@ -203,7 +286,7 @@ impl Vault {
                             ));
                         }
                     };
-                    let stored: Option<Vec<u8>> = self
+                    let stored: Option<rusqlite::types::Value> = self
                         .conn
                         .query_row(
                             "SELECT bytes FROM media_blobs WHERE sha256=?1",
@@ -212,7 +295,16 @@ impl Vault {
                         )
                         .optional()?;
                     let bytes = match stored {
-                        Some(b) => b,
+                        Some(rusqlite::types::Value::Blob(b)) => b,
+                        Some(_) => {
+                            return Ok(fail(
+                                entries_checked,
+                                media_checked,
+                                expected_prev,
+                                row.seq,
+                                VerifyFailure::MediaHashMismatch { sha256: sha_hex },
+                            ));
+                        }
                         None => {
                             return Ok(fail(
                                 entries_checked,
@@ -267,7 +359,7 @@ impl Vault {
                 entries_checked,
                 media_checked,
                 expected_prev,
-                entries_checked as i64,
+                0,
                 VerifyFailure::ChainHeadMismatch,
             ));
         }
@@ -298,6 +390,9 @@ impl std::fmt::Display for VerifyFailure {
             VerifyFailure::ColumnMismatch { field } => {
                 write!(f, "stored column '{field}' does not match payload")
             }
+            VerifyFailure::MalformedColumn { field } => {
+                write!(f, "stored column '{field}' is malformed")
+            }
             VerifyFailure::ChainHeadMismatch => {
                 write!(f, "chain head does not match the last entry")
             }
@@ -308,6 +403,7 @@ impl std::fmt::Display for VerifyFailure {
             VerifyFailure::MediaHashMismatch { sha256 } => {
                 write!(f, "media hash mismatch: {sha256}")
             }
+            VerifyFailure::VerificationError(reason) => write!(f, "{reason}"),
         }
     }
 }
@@ -473,7 +569,7 @@ mod tests {
         assert_eq!(
             report.first_failure,
             Some(ChainError {
-                seq: 1,
+                seq: 0,
                 reason: VerifyFailure::ChainHeadMismatch
             })
         );
@@ -707,5 +803,87 @@ mod tests {
         assert!(v.verify().unwrap().ok);
         assert_eq!(v.chain_head_hex().unwrap(), head);
         assert_eq!(v.entries().unwrap().len(), before);
+    }
+
+    #[test]
+    fn malformed_column_types_produce_verification_failure_not_error() {
+        let cases = [
+            (
+                "UPDATE entries SET title=X'FF' WHERE seq=1",
+                VerifyFailure::MalformedColumn { field: "title" },
+            ),
+            (
+                "UPDATE entries SET title=123 WHERE seq=1",
+                VerifyFailure::ColumnMismatch { field: "title" },
+            ),
+            (
+                "UPDATE entries SET payload_json=X'FF' WHERE seq=1",
+                VerifyFailure::MalformedColumn {
+                    field: "payload_json",
+                },
+            ),
+            (
+                "UPDATE entries SET payload_json=CAST(X'FF' AS TEXT) WHERE seq=1",
+                VerifyFailure::MalformedColumn {
+                    field: "payload_json",
+                },
+            ),
+            (
+                "UPDATE entries SET occurred_at='garbage' WHERE seq=1",
+                VerifyFailure::MalformedColumn {
+                    field: "occurred_at",
+                },
+            ),
+            (
+                "UPDATE entries SET supersedes_id=X'FF' WHERE seq=1",
+                VerifyFailure::MalformedColumn {
+                    field: "supersedes_id",
+                },
+            ),
+            (
+                "UPDATE entries SET supersedes_id=123 WHERE seq=1",
+                VerifyFailure::ColumnMismatch {
+                    field: "supersedes_id",
+                },
+            ),
+            (
+                "UPDATE entries SET prev_hash='not a blob' WHERE seq=1",
+                VerifyFailure::MalformedColumn { field: "prev_hash" },
+            ),
+            (
+                "UPDATE entries SET entry_hash=zeroblob(4) WHERE seq=1",
+                VerifyFailure::MalformedColumn {
+                    field: "entry_hash",
+                },
+            ),
+        ];
+        for (sql, expected) in cases {
+            let (_dir, path) = setup();
+            tamper(&path, sql);
+            let report = verify_path(&path);
+            assert!(!report.ok, "{sql}");
+            assert_eq!(
+                report.first_failure,
+                Some(ChainError {
+                    seq: 1,
+                    reason: expected
+                }),
+                "{sql}"
+            );
+        }
+
+        let (_dir, path) = setup();
+        tamper(&path, "UPDATE media_blobs SET bytes=123");
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure,
+            Some(ChainError {
+                seq: 1,
+                reason: VerifyFailure::MediaHashMismatch {
+                    sha256: JPEG_SHA.to_string()
+                }
+            })
+        );
     }
 }

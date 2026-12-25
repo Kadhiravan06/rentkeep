@@ -101,10 +101,12 @@ pub enum VerifyFailure {
     PayloadNotCanonical,
     HashMismatch,
     ColumnMismatch { field: &'static str },
+    MalformedColumn { field: &'static str },
     ChainHeadMismatch,
     MediaMissing { sha256: String },
     MediaLengthMismatch { sha256: String },
     MediaHashMismatch { sha256: String },
+    VerificationError(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,6 +144,8 @@ pub enum VaultError {
     AlreadyExists,
     #[error("unsupported vault schema version: {0}")]
     UnsupportedSchema(String),
+    #[error("corrupt vault: {0}")]
+    CorruptVault(String),
     #[error("invalid hex value")]
     InvalidHex,
 }

@@ -2,7 +2,9 @@
 //! Every mutation and the export gate fail closed when verification fails.
 
 use crate::error::AppError;
-use crate::media::{data_url, inspect_media_file, read_media_file};
+use crate::media::{
+    data_url, inspect_media_file, read_media_file, MAX_MEDIA_BYTES, MAX_MEDIA_PATHS,
+};
 use crate::views::{
     EntryView, MediaData, MediaDraft, NewEntryInput, ReminderView, RoomView, VaultInfo,
     VaultSnapshot, VerificationView,
@@ -10,14 +12,27 @@ use crate::views::{
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tenant_evidence_core::{
-    detect_image_mime, from_hex_32, to_hex, EntryKind, NewEntry, Vault, VaultError,
-    VerificationReport,
+    detect_image_mime, from_hex_32, to_hex, ChainError, EntryKind, NewEntry, Vault, VaultError,
+    VerificationReport, VerifyFailure,
 };
 
 struct OpenVault {
     vault: Vault,
     path: String,
     verification: VerificationReport,
+}
+
+fn verification_error_report(reason: String) -> VerificationReport {
+    VerificationReport {
+        ok: false,
+        entries_checked: 0,
+        media_checked: 0,
+        chain_head: [0u8; 32],
+        first_failure: Some(ChainError {
+            seq: 0,
+            reason: VerifyFailure::VerificationError(reason),
+        }),
+    }
 }
 
 pub struct Session {
@@ -46,23 +61,27 @@ impl Session {
     pub fn create_vault(&mut self, path: &str, now_ms: i64) -> Result<VaultSnapshot, AppError> {
         let vault = Vault::create(Path::new(path), now_ms)?;
         let verification = vault.verify()?;
-        self.open = Some(OpenVault {
+        let candidate = OpenVault {
             vault,
             path: path.to_string(),
             verification,
-        });
-        self.snapshot()
+        };
+        let snapshot = Self::snapshot_of(&candidate)?;
+        self.open = Some(candidate);
+        Ok(snapshot)
     }
 
     pub fn open_vault(&mut self, path: &str) -> Result<VaultSnapshot, AppError> {
         let vault = Vault::open(Path::new(path))?;
         let verification = vault.verify()?;
-        self.open = Some(OpenVault {
+        let candidate = OpenVault {
             vault,
             path: path.to_string(),
             verification,
-        });
-        self.snapshot()
+        };
+        let snapshot = Self::snapshot_of(&candidate)?;
+        self.open = Some(candidate);
+        Ok(snapshot)
     }
 
     pub fn close_vault(&mut self) {
@@ -76,13 +95,34 @@ impl Session {
 
     fn refresh_verification(&mut self) -> Result<(), AppError> {
         let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
-        let report = open.vault.verify()?;
+        let report = match open.vault.verify() {
+            Ok(report) => report,
+            Err(err) => {
+                verification_error_report(format!("verification could not be completed: {err}"))
+            }
+        };
+        open.verification = report;
+        Ok(())
+    }
+
+    fn verify_after_commit(&mut self) -> Result<(), AppError> {
+        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+        let report = match open.vault.verify() {
+            Ok(report) => report,
+            Err(err) => verification_error_report(format!(
+                "changes were saved, but verification could not be completed: {err}"
+            )),
+        };
         open.verification = report;
         Ok(())
     }
 
     pub fn snapshot(&self) -> Result<VaultSnapshot, AppError> {
         let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        Self::snapshot_of(open)
+    }
+
+    fn snapshot_of(open: &OpenVault) -> Result<VaultSnapshot, AppError> {
         let mut entries_error = None;
         let entries = match open.vault.entries() {
             Ok(entries) => entries
@@ -94,7 +134,7 @@ impl Session {
                 Vec::new()
             }
         };
-        let entry_count = entries.len() as u64;
+        let entry_count = open.vault.entry_count()?;
         let rooms = open
             .vault
             .list_rooms()?
@@ -107,12 +147,17 @@ impl Session {
             .into_iter()
             .map(ReminderView::from)
             .collect();
+        let chain_head = match open.vault.chain_head_hex() {
+            Ok(head) => head,
+            Err(_) if !open.verification.ok => "unreadable (verification failed)".to_string(),
+            Err(err) => return Err(err.into()),
+        };
         let info = VaultInfo {
             path: open.path.clone(),
             vault_id: open.vault.vault_id()?,
             created_at: open.vault.created_at()?,
             entry_count,
-            chain_head: open.vault.chain_head_hex()?,
+            chain_head,
             verification: VerificationView::from_report(&open.verification),
             read_only: !open.verification.ok,
         };
@@ -173,6 +218,11 @@ impl Session {
         now_ms: i64,
     ) -> Result<VaultSnapshot, AppError> {
         self.require_writable()?;
+        if input.media_paths.len() > MAX_MEDIA_PATHS {
+            return Err(AppError::InvalidMedia(format!(
+                "too many media paths (limit {MAX_MEDIA_PATHS})"
+            )));
+        }
         let kind = EntryKind::parse(&input.kind)
             .ok_or_else(|| VaultError::Validation(format!("unknown entry kind: {}", input.kind)))?;
         let mut media = Vec::with_capacity(input.media_paths.len());
@@ -189,10 +239,11 @@ impl Session {
             supersedes_id: input.supersedes_id,
             media,
         };
-        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
-        open.vault.append_entry(new)?;
-        let report = open.vault.verify()?;
-        open.verification = report;
+        {
+            let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
+            open.vault.append_entry(new)?;
+        }
+        self.verify_after_commit()?;
         self.snapshot()
     }
 
@@ -200,6 +251,11 @@ impl Session {
         let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
         let sha = from_hex_32(sha256_hex).ok_or(VaultError::InvalidHex)?;
         let bytes = open.vault.get_media(&sha)?;
+        if bytes.len() as u64 > MAX_MEDIA_BYTES {
+            return Err(AppError::InvalidMedia(
+                "stored media is too large to preview".into(),
+            ));
+        }
         let mime = detect_image_mime(&bytes).unwrap_or("application/octet-stream");
         Ok(MediaData {
             sha256: to_hex(&sha),
@@ -210,6 +266,11 @@ impl Session {
     }
 
     pub fn inspect_media(&self, paths: &[String]) -> Result<Vec<MediaDraft>, AppError> {
+        if paths.len() > MAX_MEDIA_PATHS {
+            return Err(AppError::InvalidMedia(format!(
+                "too many media paths (limit {MAX_MEDIA_PATHS})"
+            )));
+        }
         paths.iter().map(|path| inspect_media_file(path)).collect()
     }
 
@@ -220,9 +281,7 @@ impl Session {
     }
 
     fn finish_mutation(&mut self) -> Result<VaultSnapshot, AppError> {
-        let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
-        let report = open.vault.verify()?;
-        open.verification = report;
+        self.verify_after_commit()?;
         self.snapshot()
     }
 
@@ -524,7 +583,103 @@ mod tests {
         );
         assert!(snapshot.entries.is_empty());
         assert!(snapshot.entries_error.is_some());
-        assert_eq!(snapshot.info.entry_count, 0);
+        assert_eq!(snapshot.info.entry_count, 1);
+    }
+
+    #[test]
+    fn malformed_entry_columns_open_read_only_without_verification_error() {
+        let (_dir, path) = temp_vault_path();
+        {
+            let mut vault = Vault::create(Path::new(&path), 1_000).unwrap();
+            vault.append_entry(new_entry("Leaking tap")).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute("UPDATE entries SET payload_json=X'FF' WHERE seq=1", [])
+                .unwrap();
+        }
+        let mut session = Session::new();
+        let snapshot = session.open_vault(&path).unwrap();
+        assert!(snapshot.info.read_only);
+        assert!(!snapshot.info.verification.ok);
+        assert_eq!(snapshot.info.verification.failure_seq, Some(1));
+        assert!(snapshot
+            .info
+            .verification
+            .failure_reason
+            .as_deref()
+            .unwrap()
+            .contains("payload_json"));
+        assert_eq!(snapshot.info.entry_count, 1);
+        assert!(snapshot.entries_error.is_some());
+
+        let (_dir2, path2) = temp_vault_path();
+        {
+            let mut vault = Vault::create(Path::new(&path2), 1_000).unwrap();
+            vault.append_entry(new_entry("Payload title")).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&path2).unwrap();
+            conn.execute("UPDATE entries SET title=123 WHERE seq=1", [])
+                .unwrap();
+        }
+        let mut session = Session::new();
+        let snapshot = session.open_vault(&path2).unwrap();
+        assert!(snapshot.info.read_only);
+        assert_eq!(snapshot.info.verification.failure_seq, Some(1));
+        assert!(snapshot
+            .info
+            .verification
+            .failure_reason
+            .as_deref()
+            .unwrap()
+            .contains("title"));
+        assert_eq!(snapshot.entries.len(), 1);
+        assert_eq!(snapshot.entries[0].title, "Payload title");
+        assert!(snapshot.entries_error.is_none());
+        assert!(matches!(
+            session.add_room("Hall"),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn post_commit_verification_error_marks_session_read_only() {
+        let (_dir, path) = temp_vault_path();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER corrupt_head AFTER UPDATE OF value ON meta
+                 WHEN NEW.key='chain_head'
+                 BEGIN UPDATE meta SET value=X'FF' WHERE key='chain_head'; END;",
+            )
+            .unwrap();
+        }
+        let snapshot = session
+            .append_entry(
+                input("note", "Committed before verify error", vec![]),
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(snapshot.entries.len(), 1);
+        assert_eq!(snapshot.info.entry_count, 1);
+        assert!(snapshot.info.read_only);
+        assert!(!snapshot.info.verification.ok);
+        assert_eq!(snapshot.info.verification.failure_seq, Some(0));
+        let reason = snapshot.info.verification.failure_reason.clone().unwrap();
+        assert!(
+            reason.contains("changes were saved") && reason.contains("could not be completed"),
+            "reason: {reason}"
+        );
+        assert!(matches!(
+            session.add_room("Hall"),
+            Err(AppError::ReadOnly { .. })
+        ));
+        let snapshot = session.verify_vault().unwrap();
+        assert!(snapshot.info.read_only);
+        assert_eq!(snapshot.info.entry_count, 1);
     }
 
     #[test]
@@ -563,6 +718,44 @@ mod tests {
         assert!(matches!(
             session.create_vault(&other_str, 9_000),
             Err(AppError::Vault(VaultError::AlreadyExists))
+        ));
+        let snapshot = session.snapshot().unwrap();
+        assert_eq!(snapshot.info.vault_id, original.info.vault_id);
+        assert_eq!(snapshot.info.path, path);
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_eq!(snapshot.rooms[0].name, "Kitchen");
+
+        let corrupt = dir.path().join("corrupt-rooms.sqlite3");
+        {
+            let mut vault = Vault::create(&corrupt, 5_000).unwrap();
+            vault.add_room("Bathroom").unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&corrupt).unwrap();
+            conn.execute("UPDATE rooms SET sort_order='bad'", [])
+                .unwrap();
+        }
+        let corrupt_str = corrupt.to_string_lossy().into_owned();
+        assert!(session.open_vault(&corrupt_str).is_err());
+        let snapshot = session.snapshot().unwrap();
+        assert_eq!(snapshot.info.vault_id, original.info.vault_id);
+        assert_eq!(snapshot.info.path, path);
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_eq!(snapshot.rooms[0].name, "Kitchen");
+
+        let corrupt_meta = dir.path().join("corrupt-meta.sqlite3");
+        {
+            let _vault = Vault::create(&corrupt_meta, 6_000).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&corrupt_meta).unwrap();
+            conn.execute("UPDATE meta SET value=X'FF' WHERE key='chain_head'", [])
+                .unwrap();
+        }
+        let corrupt_meta_str = corrupt_meta.to_string_lossy().into_owned();
+        assert!(matches!(
+            session.open_vault(&corrupt_meta_str),
+            Err(AppError::Vault(VaultError::CorruptVault(_)))
         ));
         let snapshot = session.snapshot().unwrap();
         assert_eq!(snapshot.info.vault_id, original.info.vault_id);
@@ -768,6 +961,44 @@ mod tests {
         let drafts = Session::new().inspect_media(&[photo]).unwrap();
         assert_eq!(drafts.len(), 1);
         assert_eq!(drafts[0].mime, "image/jpeg");
+    }
+
+    #[test]
+    fn rejects_too_many_media_paths_and_oversize_photos() {
+        let (_dir, path) = temp_vault_path();
+        let media_dir = tempfile::tempdir().unwrap();
+        let mut session = Session::new();
+        session.create_vault(&path, 1_000).unwrap();
+        let too_many: Vec<String> = (0..=crate::media::MAX_MEDIA_PATHS)
+            .map(|i| format!("/nonexistent/{i}.jpg"))
+            .collect();
+        match session.append_entry(input("note", "Too many", too_many.clone()), 2_000) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too many"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+        match Session::new().inspect_media(&too_many) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too many"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+
+        let oversize = media_dir.path().join("huge.jpg");
+        let file = std::fs::File::create(&oversize).unwrap();
+        file.set_len(crate::media::MAX_MEDIA_BYTES + 1).unwrap();
+        drop(file);
+        let oversize_str = oversize.to_string_lossy().into_owned();
+        match Session::new().inspect_media(std::slice::from_ref(&oversize_str)) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too large"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+        match session.append_entry(input("note", "Oversize", vec![oversize_str]), 2_000) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too large"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+        assert_eq!(
+            std::fs::metadata(&oversize).unwrap().len(),
+            crate::media::MAX_MEDIA_BYTES + 1
+        );
+        assert_eq!(session.snapshot().unwrap().info.entry_count, 0);
     }
 
     #[test]

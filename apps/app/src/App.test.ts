@@ -110,6 +110,25 @@ describe('App shell', () => {
     expect(localStorage.getItem(LAST_VAULT_KEY)).toBe(path);
   });
 
+  it('shows an error and re-enables controls when a vault dialog rejects', async () => {
+    vi.mocked(dialogs.pickVaultToOpen).mockRejectedValue(new Error('dialog failed'));
+    vi.mocked(dialogs.pickVaultToCreate).mockRejectedValue(new Error('save dialog failed'));
+    render(App);
+    const open = screen.getByRole('button', { name: /open vault/i }) as HTMLButtonElement;
+    const create = screen.getByRole('button', { name: /create vault/i }) as HTMLButtonElement;
+    await fireEvent.click(open);
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('dialog failed');
+    expect(open.disabled).toBe(false);
+    expect(create.disabled).toBe(false);
+
+    await fireEvent.click(create);
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('save dialog failed');
+    });
+    expect(create.disabled).toBe(false);
+  });
+
   it('auto-opens the last vault from localStorage', async () => {
     const path = '/tmp/last.sqlite3';
     localStorage.setItem(LAST_VAULT_KEY, path);

@@ -2,17 +2,38 @@ function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-export function formatTimestamp(ms: number): string {
+function validDate(ms: number): Date | null {
   if (!Number.isFinite(ms)) {
-    return '—';
+    return null;
   }
   const d = new Date(ms);
-  if (Number.isNaN(d.getTime())) {
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function formatOffset(offsetMinutes: number): string {
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  return `UTC${sign}${pad2(Math.floor(abs / 60))}:${pad2(abs % 60)}`;
+}
+
+export function formatTimestamp(ms: number): string {
+  const d = validDate(ms);
+  if (!d) {
     return '—';
   }
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(
     d.getHours(),
-  )}:${pad2(d.getMinutes())}`;
+  )}:${pad2(d.getMinutes())} (${formatOffset(-d.getTimezoneOffset())})`;
+}
+
+export function formatUtcTimestamp(ms: number): string {
+  const d = validDate(ms);
+  if (!d) {
+    return '—';
+  }
+  return `${d.getUTCFullYear()}-${pad2(d.getUTCMonth() + 1)}-${pad2(
+    d.getUTCDate(),
+  )} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} UTC`;
 }
 
 export function msToDatetimeLocal(ms: number): string {

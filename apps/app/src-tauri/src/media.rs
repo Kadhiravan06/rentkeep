@@ -6,6 +6,9 @@ use base64::Engine as _;
 use std::path::Path;
 use tenant_evidence_core::{detect_image_mime, read_exif_captured_at, AddMedia};
 
+pub const MAX_MEDIA_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_MEDIA_PATHS: usize = 20;
+
 pub fn data_url(mime: &str, bytes: &[u8]) -> String {
     format!(
         "data:{mime};base64,{}",
@@ -13,8 +16,22 @@ pub fn data_url(mime: &str, bytes: &[u8]) -> String {
     )
 }
 
+fn too_large(path: &str) -> AppError {
+    AppError::InvalidMedia(format!(
+        "{path}: file is too large (limit {} MB)",
+        MAX_MEDIA_BYTES / (1024 * 1024)
+    ))
+}
+
 fn read_checked(path: &str) -> Result<(Vec<u8>, &'static str), AppError> {
+    let metadata = std::fs::metadata(path)?;
+    if metadata.len() > MAX_MEDIA_BYTES {
+        return Err(too_large(path));
+    }
     let bytes = std::fs::read(path)?;
+    if bytes.len() as u64 > MAX_MEDIA_BYTES {
+        return Err(too_large(path));
+    }
     let mime = detect_image_mime(&bytes).ok_or_else(|| {
         AppError::InvalidMedia(format!(
             "{path}: unsupported media type (only JPEG, PNG and WebP photos are accepted)"
@@ -140,6 +157,25 @@ mod tests {
         assert_eq!(read.filename.as_deref(), Some("camera.jpg"));
         let on_disk = std::fs::read(&path).unwrap();
         assert_eq!(on_disk, fixture);
+    }
+
+    #[test]
+    fn rejects_oversize_files_without_changing_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.jpg");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(MAX_MEDIA_BYTES + 1).unwrap();
+        drop(file);
+        let path_str = path.to_string_lossy().into_owned();
+        match inspect_media_file(&path_str) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too large"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+        match read_media_file(&path_str) {
+            Err(AppError::InvalidMedia(msg)) => assert!(msg.contains("too large"), "msg: {msg}"),
+            other => panic!("expected InvalidMedia, got {other:?}"),
+        }
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), MAX_MEDIA_BYTES + 1);
     }
 
     #[test]

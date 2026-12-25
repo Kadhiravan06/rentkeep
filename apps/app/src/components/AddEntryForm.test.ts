@@ -67,7 +67,9 @@ describe('AddEntryForm', () => {
     const occurredInput = screen.getByLabelText('Occurred at') as HTMLInputElement;
     expect(occurredInput.value).toBe(msToDatetimeLocal(EXIF_MS));
     expect(
-      screen.getByText('Capture time prefilled from photo EXIF; edit if needed.'),
+      screen.getByText(
+        'Capture time prefilled from photo EXIF (camera time has no timezone; treated as UTC and converted to your local time); edit if needed.',
+      ),
     ).toBeTruthy();
     expect(mockPick).toHaveBeenCalledTimes(1);
     expect(mockInspect).toHaveBeenCalledWith(['/tmp/p.jpg', '/tmp/q.png']);
@@ -98,6 +100,45 @@ describe('AddEntryForm', () => {
       occurredAt: datetimeLocalToMs(customOccurred),
       supersedesId: 'entry-prior',
       mediaPaths: ['/tmp/p.jpg', '/tmp/q.png'],
+    });
+  });
+
+  it('deduplicates photo paths and guards overlapping picker requests', async () => {
+    mockPick.mockResolvedValue(['/tmp/p.jpg']);
+    mockInspect.mockResolvedValue([draft()]);
+    const props = {
+      rooms: [],
+      entries: [],
+      readOnly: false,
+      onsubmit: vi.fn(),
+      oncancel: vi.fn(),
+    };
+    render(AddEntryForm, { props });
+    const addPhotos = screen.getByRole('button', { name: 'Add photos' });
+    await fireEvent.click(addPhotos);
+    await screen.findByText('p.jpg');
+    await fireEvent.click(addPhotos);
+    await waitFor(() => {
+      expect(mockInspect).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getAllByText('p.jpg')).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove p.jpg' }));
+    expect(screen.queryByText('p.jpg')).toBeNull();
+
+    let resolvePick!: (paths: string[]) => void;
+    mockPick.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        resolvePick = resolve;
+      }),
+    );
+    await fireEvent.click(addPhotos);
+    expect(mockPick).toHaveBeenCalledTimes(3);
+    expect((addPhotos as HTMLButtonElement).disabled).toBe(true);
+    await fireEvent.click(addPhotos);
+    expect(mockPick).toHaveBeenCalledTimes(3);
+    resolvePick([]);
+    await waitFor(() => {
+      expect((addPhotos as HTMLButtonElement).disabled).toBe(false);
     });
   });
 

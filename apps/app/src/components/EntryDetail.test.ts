@@ -6,7 +6,7 @@ vi.mock('../lib/api', () => ({ getMedia: vi.fn() }));
 import { getMedia } from '../lib/api';
 import EntryDetail from './EntryDetail.svelte';
 import { makeEntry, makeMedia } from '../lib/test-fixtures';
-import { formatTimestamp } from '../lib/time';
+import { formatTimestamp, formatUtcTimestamp } from '../lib/time';
 
 const mockGetMedia = vi.mocked(getMedia);
 
@@ -74,7 +74,11 @@ describe('EntryDetail', () => {
     expect(img.getAttribute('src')).toBe(dataUrl);
     expect(screen.getByText(sha)).toBeTruthy();
     expect(screen.getByText(/7 B/)).toBeTruthy();
-    expect(screen.getByText(/EXIF/i)).toBeTruthy();
+    expect(
+      screen.getByText(
+        `EXIF capture hint (camera time treated as UTC): ${formatUtcTimestamp(1_700_000_000_000)}`,
+      ),
+    ).toBeTruthy();
     expect(mockGetMedia).toHaveBeenCalledWith(sha);
   });
 
@@ -124,6 +128,66 @@ describe('EntryDetail', () => {
     });
     expect(await screen.findByRole('img', { name: 'two.png' })).toBeTruthy();
     expect(screen.getByText('Second')).toBeTruthy();
+  });
+
+  it('ignores stale photo responses after the entry changes', async () => {
+    const firstSha = '11'.repeat(32);
+    const secondSha = '22'.repeat(32);
+    let resolveFirst!: (data: {
+      sha256: string;
+      mime: string;
+      byteLen: number;
+      dataUrl: string;
+    }) => void;
+    mockGetMedia
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({
+        sha256: secondSha,
+        mime: 'image/png',
+        byteLen: 3,
+        dataUrl: 'data:image/png;base64,BBB',
+      });
+    const { rerender } = render(EntryDetail, {
+      props: {
+        entry: makeEntry({
+          id: 'e1',
+          media: [makeMedia({ sha256: firstSha, filename: 'one.jpg' })],
+        }),
+        onclose: vi.fn(),
+      },
+    });
+    await waitFor(() => {
+      expect(mockGetMedia).toHaveBeenCalledWith(firstSha);
+    });
+    await rerender({
+      entry: makeEntry({
+        id: 'e2',
+        title: 'Second',
+        media: [makeMedia({ sha256: secondSha, filename: 'two.png' })],
+      }),
+    });
+    const img = (await screen.findByRole('img', {
+      name: 'two.png',
+    })) as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,BBB');
+    resolveFirst({
+      sha256: firstSha,
+      mime: 'image/jpeg',
+      byteLen: 7,
+      dataUrl: 'data:image/jpeg;base64,OLD',
+    });
+    await Promise.resolve();
+    expect(screen.queryByAltText('one.jpg')).toBeNull();
+    expect(
+      (screen.getByRole('img', { name: 'two.png' }) as HTMLImageElement).getAttribute(
+        'src',
+      ),
+    ).toBe('data:image/png;base64,BBB');
   });
 
   it('calls onclose when Close is clicked', async () => {

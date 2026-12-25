@@ -246,23 +246,41 @@ Vite + TypeScript in `apps/app/src`.
   authoritative payload and media metadata (hashes lowercase hex); `ReminderView`, `RoomView`,
   `VerificationView`, `MediaData` (data URL), `MediaDraft` (preview data URL).
 - `open_vault`/`create_vault` verify immediately; the report is cached in the session.
-  `append_entry` reads and validates media before mutation, appends atomically, then
-  re-verifies. Room/reminder mutations and `ensure_export_allowed` re-verify before
-  writing (`require_writable`).
+  A candidate vault is snapshotted before it replaces the current session, so a failed
+  open/create/snapshot leaves any previously open vault untouched. Missing or corrupt
+  `meta` rows, partial/missing schema tables and unsupported schema versions are open
+  errors (not read-only sessions); required tables and `meta` text keys are validated on
+  open, and malformed entry column types during verification become a failed
+  `VerificationReport` (`MalformedColumn`), not a SQLite error.
+- `append_entry` checks the media path count, reads and validates media before mutation,
+  appends atomically, then re-verifies. Room/reminder mutations and
+  `ensure_export_allowed` re-verify before writing (`require_writable`). If a write
+  commits but post-write verification cannot run, the cached report is replaced with a
+  failed vault-level report (`changes were saved, but verification could not be
+  completed: …`) so the session immediately becomes read-only and never blindly retries
+  or reports the write as unverified.
 - **Read-only gate**: any verification failure (including tamper while the vault is
   open, checked on every mutation) makes all append/room/reminder mutations return
   `AppError::ReadOnly { seq, reason }` and blocks the export gate
   (`ensure_export_allowed`, ready for M3). `verify_vault`, `snapshot`, `get_media` and
   `search_entries` remain available in read-only mode; nothing is silently repaired. A
   malformed payload returns `entriesError` and an empty entry list without crashing the
-  snapshot; rooms and reminders still load.
+  snapshot; rooms and reminders still load, and `entryCount` counts rows in the entries
+  table rather than decoded entries. Vault-level failures (chain head, post-write
+  verification error) use `failureSeq === 0`; entry failures use the failing `seq`.
+  If the stored chain head cannot be read after a post-commit failure, the snapshot shows
+  `unreadable (verification failed)` instead of hiding the failure.
 - `Entry.room_id` is unhashed grouping metadata: `add_room`/`rename_room` do not alter
   the hash chain; each payload keeps the room-name snapshot at entry time. Deleting an
   in-use room is refused (`RoomInUse`).
 - `inspect_media(paths)` works without an open vault so the add-entry form can show
   previews and EXIF hints before saving. It accepts only JPEG/PNG/WebP magic-byte
   content, reports `mime`, `byteLen`, filename, optional EXIF hint and a data URL;
-  rejected files produce `InvalidMedia` with the path.
+  rejected files produce `InvalidMedia` with the path. Media inputs are limited to
+  `MAX_MEDIA_BYTES` (25 MB) per file and `MAX_MEDIA_PATHS` (20) per entry/inspection
+  call; oversized files are rejected with a clear `InvalidMedia` message before reading
+  and left untouched on disk. `get_media` also refuses to build a preview data URL for a
+  stored blob over the size limit.
 
 ### EXIF and media policy
 
@@ -274,8 +292,15 @@ Vite + TypeScript in `apps/app/src`.
   `exif_captured_at` display hint. It never changes bytes and ignores GPS, orientation
   and all other tags.
 - The add-entry form prefills occurred-at from the first selected photo carrying an EXIF
-  hint only when occurred-at is empty, shows an editable note, and always submits the
-  user-visible occurred-at value.
+  hint only when occurred-at is empty, shows the editable note *Capture time prefilled
+  from photo EXIF (camera time has no timezone; treated as UTC and converted to your
+  local time); edit if needed.*, and always submits the user-visible occurred-at value.
+  Because the camera clock has no timezone, the raw EXIF value is interpreted as UTC;
+  the datetime-local input shows that instant in the user's local timezone. Entry detail
+  renders the capture hint explicitly in UTC (`EXIF capture hint (camera time treated as
+  UTC): … UTC`); local displayed timestamps include their UTC offset. Selected photo
+  paths are deduplicated in the drafts list and overlapping photo-picker clicks are
+  ignored while one pick/inspect is in flight.
 
 ### UI state and offline behavior
 
@@ -288,9 +313,10 @@ Vite + TypeScript in `apps/app/src`.
   last vault shows the gate error and removes the key without creating a file. Closing a
   vault clears the key.
 - `VerificationBanner` shows a green passed count or a non-dismissible red failure alert
-  with failing seq, reason and read-only wording; the header exposes re-verify, close
-  vault and an export button disabled while read-only. In writable mode the M2 export
-  button only shows the M3 placeholder notice.
+  with failing seq, reason and read-only wording; vault-level failures (`failureSeq`
+  null or 0) omit the entry number and read `Verification failed: …`. The header exposes
+  re-verify, close vault and an export button disabled while read-only. In writable mode
+  the M2 export button only shows the M3 placeholder notice (cleared on re-verify).
 - Timeline filters (room id, kind, case-insensitive text over title/body/room snapshot)
   and search results are local; search uses core FTS5 with sanitized terms and works in
   read-only mode. Entry detail loads photos asynchronously per media hash with per-photo
@@ -302,8 +328,10 @@ Vite + TypeScript in `apps/app/src`.
   reminder title). Notified ids are remembered in memory, cleared on reminder update or
   delete. There is no background daemon; notifications fire only while running.
 - Dialogs use `@tauri-apps/plugin-dialog` (`open`/`save` with vault and photo filters).
-  The dialog and notification plugins plus core are the only capabilities in
-  `capabilities/default.json`.
+  Dialog rejections are caught by the shell and shown as an error alert with busy state
+  cleared. The dialog and notification plugins plus core are the only capabilities in
+  `capabilities/default.json`. Search submissions are guarded while a search is in
+  flight.
 - **Offline**: no fetch/HTTP/WebSocket APIs appear in app source
   (`scripts/check-offline.sh`); the CSP allows only self/data/inline styles and
   `connect-src ipc: http://ipc.localhost` (dev adds local Vite localhost), so external
@@ -321,9 +349,11 @@ Vite + TypeScript in `apps/app/src`.
   media import/EXIF/bytes-untouched, payload-derived views, read-only search/media and
   reminders as well as the end-to-end backend acceptance flow.
 - Frontend Vitest + Testing Library tests cover API argument marshalling, verification
-  banner, vault gate, timeline filters, entry detail photo loading/errors, add-entry
-  EXIF prefill/validation, rooms/search panels, reminders, deployment notifications and
-  App tab wiring including read-only states.
+  banner (entry and vault-level failures), vault gate/dialog rejection, timeline
+  filters, entry detail photo loading/errors/stale responses, add-entry EXIF
+  prefill/timezone wording/duplicate-picker guards, timezone/DST timestamp helpers,
+  rooms/search panels (search-race guard), reminders, deployment notifications and App
+  tab wiring including read-only states.
 - Integration tests for CLI commands via `assert_cmd`-style invocation or calling library
   functions; evidence pack golden/round-trip tests including reproducibility (export
   twice, compare bytes) and tamper cases (modify entry, manifest, media → verify fails).

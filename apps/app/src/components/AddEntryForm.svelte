@@ -29,12 +29,17 @@
   let exifNote = $state(false);
   let error = $state<string | null>(null);
   let busy = $state(false);
+  let picking = $state(false);
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
   }
 
   async function handlePickPhotos(): Promise<void> {
+    if (picking) {
+      return;
+    }
+    picking = true;
     error = null;
     try {
       const paths = await pickMediaPaths();
@@ -42,7 +47,15 @@
         return;
       }
       const inspected = await inspectMedia(paths);
-      drafts = [...drafts, ...inspected];
+      const seen = new Set(drafts.map((d) => d.path));
+      const fresh = inspected.filter((d) => {
+        if (seen.has(d.path)) {
+          return false;
+        }
+        seen.add(d.path);
+        return true;
+      });
+      drafts = [...drafts, ...fresh];
       if (occurredAt.trim() === '') {
         const withExif = drafts.find((d) => d.exifCapturedAt !== null);
         if (withExif && withExif.exifCapturedAt !== null) {
@@ -52,6 +65,8 @@
       }
     } catch (err) {
       error = messageOf(err);
+    } finally {
+      picking = false;
     }
   }
 
@@ -144,7 +159,7 @@
   </div>
 
   {#if exifNote}
-    <p class="exif-note">Capture time prefilled from photo EXIF; edit if needed.</p>
+    <p class="exif-note">Capture time prefilled from photo EXIF (camera time has no timezone; treated as UTC and converted to your local time); edit if needed.</p>
   {/if}
 
   <div class="photo-picker">
@@ -152,7 +167,7 @@
     <button
       type="button"
       onclick={() => handlePickPhotos()}
-      disabled={readOnly}
+      disabled={readOnly || picking}
     >
       Add photos
     </button>

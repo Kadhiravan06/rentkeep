@@ -22,6 +22,9 @@
 
   async function handleSearch(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (busy) {
+      return;
+    }
     const trimmed = query.trim();
     if (trimmed === '') {
       results = [];

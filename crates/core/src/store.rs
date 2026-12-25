@@ -108,6 +108,73 @@ fn map_open_error(path: &Path, error: rusqlite::Error) -> VaultError {
     VaultError::Sqlite(error)
 }
 
+fn meta_text(conn: &Connection, key: &str) -> Result<Option<String>, VaultError> {
+    let value: Option<rusqlite::types::Value> = conn
+        .query_row("SELECT value FROM meta WHERE key=?1", params![key], |row| {
+            row.get(0)
+        })
+        .optional()?;
+    Ok(match value {
+        Some(rusqlite::types::Value::Text(text)) => Some(text),
+        _ => None,
+    })
+}
+
+fn validate_schema(conn: &Connection) -> Result<(), VaultError> {
+    let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type IN ('table','view')")?;
+    let names = stmt
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()?;
+    for required in [
+        "meta",
+        "rooms",
+        "entries",
+        "entry_media",
+        "media_blobs",
+        "reminders",
+        "entries_fts",
+    ] {
+        if !names.iter().any(|name| name == required) {
+            return Err(VaultError::CorruptVault(format!(
+                "missing required table: {required}"
+            )));
+        }
+    }
+    match meta_text(conn, "schema_version")?.as_deref() {
+        Some(SCHEMA_VERSION) => {}
+        other => {
+            return Err(VaultError::UnsupportedSchema(
+                other.unwrap_or("missing").to_string(),
+            ));
+        }
+    }
+    match meta_text(conn, "vault_id")? {
+        Some(vault_id) if !vault_id.is_empty() => {}
+        _ => {
+            return Err(VaultError::CorruptVault(
+                "meta key vault_id is missing or invalid".into(),
+            ));
+        }
+    }
+    match meta_text(conn, "created_at")? {
+        Some(value) if value.parse::<i64>().is_ok() => {}
+        _ => {
+            return Err(VaultError::CorruptVault(
+                "meta key created_at is missing or invalid".into(),
+            ));
+        }
+    }
+    match meta_text(conn, "chain_head")? {
+        Some(value) if from_hex_32(&value).is_some() => {}
+        _ => {
+            return Err(VaultError::CorruptVault(
+                "meta key chain_head is missing or invalid".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Vault {
     pub fn create(path: &Path, now_ms: i64) -> Result<Vault, VaultError> {
         create_file_owner_only(path)?;
@@ -151,19 +218,8 @@ impl Vault {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|err| map_open_error(path, err))?;
         configure(&conn)?;
-        let found: Option<String> = conn
-            .query_row(
-                "SELECT value FROM meta WHERE key='schema_version'",
-                [],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match found.as_deref() {
-            Some(SCHEMA_VERSION) => Ok(Vault { conn }),
-            other => Err(VaultError::UnsupportedSchema(
-                other.unwrap_or("missing").to_string(),
-            )),
-        }
+        validate_schema(&conn)?;
+        Ok(Vault { conn })
     }
 
     fn meta(&self, key: &str) -> Result<String, VaultError> {
@@ -187,6 +243,13 @@ impl Vault {
 
     pub fn chain_head_hex(&self) -> Result<String, VaultError> {
         self.meta("chain_head")
+    }
+
+    pub fn entry_count(&self) -> Result<u64, VaultError> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        Ok(count as u64)
     }
 
     pub fn add_room(&mut self, name: &str) -> Result<Room, VaultError> {
@@ -608,6 +671,91 @@ mod tests {
             Vault::open(&path),
             Err(VaultError::UnsupportedSchema(found)) if found == "99"
         ));
+    }
+
+    #[test]
+    fn open_rejects_partial_schema_and_corrupt_meta() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let partial = dir.path().join("partial.sqlite3");
+        {
+            let conn = rusqlite::Connection::open(&partial).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 INSERT INTO meta(key, value) VALUES('schema_version', '1');",
+            )
+            .unwrap();
+        }
+        match Vault::open(&partial) {
+            Err(VaultError::CorruptVault(msg)) => {
+                assert!(msg.contains("missing required table"), "{msg}")
+            }
+            Err(other) => panic!("expected CorruptVault, got {other:?}"),
+            Ok(_) => panic!("expected CorruptVault, got ok"),
+        }
+
+        let full = dir.path().join("full.sqlite3");
+        Vault::create(&full, 1).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&full).unwrap();
+            conn.execute_batch("DELETE FROM meta WHERE key='vault_id';")
+                .unwrap();
+        }
+        match Vault::open(&full) {
+            Err(VaultError::CorruptVault(msg)) => assert!(msg.contains("vault_id"), "{msg}"),
+            Err(other) => panic!("expected CorruptVault, got {other:?}"),
+            Ok(_) => panic!("expected CorruptVault, got ok"),
+        }
+
+        let typed = dir.path().join("typed.sqlite3");
+        Vault::create(&typed, 1).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&typed).unwrap();
+            conn.execute("UPDATE meta SET value=X'FF' WHERE key='chain_head'", [])
+                .unwrap();
+        }
+        match Vault::open(&typed) {
+            Err(VaultError::CorruptVault(msg)) => assert!(msg.contains("chain_head"), "{msg}"),
+            Err(other) => panic!("expected CorruptVault, got {other:?}"),
+            Ok(_) => panic!("expected CorruptVault, got ok"),
+        }
+
+        let created = dir.path().join("created.sqlite3");
+        Vault::create(&created, 1).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&created).unwrap();
+            conn.execute("UPDATE meta SET value='garbage' WHERE key='created_at'", [])
+                .unwrap();
+        }
+        match Vault::open(&created) {
+            Err(VaultError::CorruptVault(msg)) => assert!(msg.contains("created_at"), "{msg}"),
+            Err(other) => panic!("expected CorruptVault, got {other:?}"),
+            Ok(_) => panic!("expected CorruptVault, got ok"),
+        }
+    }
+
+    #[test]
+    fn entry_count_counts_rows_independently_of_entry_decoding() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.sqlite3");
+        let mut v = Vault::create(&path, 1).unwrap();
+        assert_eq!(v.entry_count().unwrap(), 0);
+        v.append_entry(crate::model::NewEntry {
+            kind: EntryKind::Note,
+            room_id: None,
+            title: "One".into(),
+            body: String::new(),
+            occurred_at: None,
+            recorded_at: 1,
+            supersedes_id: None,
+            media: vec![],
+        })
+        .unwrap();
+        assert_eq!(v.entry_count().unwrap(), 1);
+        v.conn
+            .execute("UPDATE entries SET payload_json='not json' WHERE seq=1", [])
+            .unwrap();
+        assert_eq!(v.entry_count().unwrap(), 1);
     }
 
     #[test]
