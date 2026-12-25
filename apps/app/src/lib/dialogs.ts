@@ -39,3 +39,12 @@ export async function pickMediaPaths(): Promise<string[]> {
   }
   return typeof selected === 'string' ? [selected] : [];
 }
+
+export async function pickExportDirectory(): Promise<string | null> {
+  const selected = await open({
+    title: 'Choose export folder',
+    directory: true,
+    multiple: false,
+  });
+  return typeof selected === 'string' ? selected : null;
+}

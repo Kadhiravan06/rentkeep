@@ -19,12 +19,14 @@ vi.mock('./lib/api', () => ({
   updateReminder: vi.fn(),
   completeReminder: vi.fn(),
   deleteReminder: vi.fn(),
+  exportEvidencePack: vi.fn(),
 }));
 
 vi.mock('./lib/dialogs', () => ({
   pickVaultToOpen: vi.fn(),
   pickVaultToCreate: vi.fn(),
   pickMediaPaths: vi.fn(),
+  pickExportDirectory: vi.fn(),
 }));
 
 vi.mock('./lib/notifications', () => ({
@@ -93,8 +95,6 @@ describe('App shell', () => {
       name: /export full evidence pack/i,
     }) as HTMLButtonElement;
     expect(exportButton.disabled).toBe(false);
-    await fireEvent.click(exportButton);
-    expect(screen.getByText(/Evidence pack export is implemented in M3\./)).toBeTruthy();
   });
 
   it('creates a vault from the gate', async () => {
@@ -182,6 +182,125 @@ describe('App shell', () => {
       name: /export full evidence pack/i,
     }) as HTMLButtonElement;
     expect(exportButton.disabled).toBe(true);
+    const exportDate = screen.getByLabelText('Export date') as HTMLInputElement;
+    expect(exportDate.disabled).toBe(true);
+  });
+
+  it('exports evidence pack with chosen date and directory', async () => {
+    const path = '/tmp/export-vault.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path, vaultId: 'vault-export' } }));
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    const exportEvidencePack = vi.mocked(api.exportEvidencePack);
+    exportEvidencePack.mockResolvedValue({
+      path: '/tmp/exports/evidence-pack-2026-12-25',
+      exportDate: '2026-12-25',
+      entryCount: 2,
+      mediaCount: 1,
+      chainHead: 'cd'.repeat(32),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    const exportDate = screen.getByLabelText('Export date') as HTMLInputElement;
+    await fireEvent.input(exportDate, { target: { value: '2026-12-25' } });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await waitFor(() => {
+      expect(exportEvidencePack).toHaveBeenCalledWith('2026-12-25', '/tmp/exports');
+    });
+    const status = await screen.findByText(/Exported evidence pack to/);
+    expect(status.textContent).toContain(
+      'Exported evidence pack to /tmp/exports/evidence-pack-2026-12-25',
+    );
+    expect(status.textContent).toContain('ef'.repeat(32));
+    expect(screen.queryByText(/implemented in M3/i)).toBeNull();
+  });
+
+  it('cancels export without calling backend', async () => {
+    const path = '/tmp/export-cancel.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path } }));
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue(null);
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await waitFor(() => {
+      expect(dialogs.pickExportDirectory).toHaveBeenCalled();
+    });
+    expect(api.exportEvidencePack).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
+  });
+
+  it('shows export error and refreshes verification to read-only', async () => {
+    const path = '/tmp/export-fail.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path } }));
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    vi.mocked(api.exportEvidencePack).mockRejectedValue(
+      new Error('verification failed at entry 1: entry hash does not match payload; the vault is read-only'),
+    );
+    vi.mocked(api.verifyVault).mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+      }),
+    );
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await waitFor(() => {
+      expect(api.verifyVault).toHaveBeenCalled();
+      const alerts = screen.getAllByRole('alert').map((el) => el.textContent ?? '');
+      expect(alerts.some((text) => text.includes('verification failed at entry 1'))).toBe(true);
+      expect(alerts.some((text) => text.includes('Verification failed at entry 1'))).toBe(true);
+    });
+    const exportButton = screen.getByRole('button', {
+      name: /export full evidence pack/i,
+    }) as HTMLButtonElement;
+    expect(exportButton.disabled).toBe(true);
+    const exportDate = screen.getByLabelText('Export date') as HTMLInputElement;
+    expect(exportDate.disabled).toBe(true);
+  });
+
+  it('clears export notice after successful re-verify', async () => {
+    const path = '/tmp/export-reverify.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    const snapshot = makeSnapshot({ info: { path } });
+    openVault.mockResolvedValue(snapshot);
+    vi.mocked(api.verifyVault).mockResolvedValue(snapshot);
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    vi.mocked(api.exportEvidencePack).mockResolvedValue({
+      path: '/tmp/exports/evidence-pack-2026-12-25',
+      exportDate: '2026-12-25',
+      entryCount: 0,
+      mediaCount: 0,
+      chainHead: '0'.repeat(64),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await screen.findByText(/Exported evidence pack/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }));
+    await waitFor(() => {
+      expect(api.verifyVault).toHaveBeenCalled();
+      expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
+    });
   });
 });
 

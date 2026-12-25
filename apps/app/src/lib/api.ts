@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   EntryView,
+  ExportSummary,
   MediaData,
   MediaDraft,
   NewEntryInput,
@@ -89,4 +90,11 @@ export function completeReminder(
 
 export function deleteReminder(id: string): Promise<VaultSnapshot> {
   return call('delete_reminder', { id });
+}
+
+export function exportEvidencePack(
+  exportDate: string,
+  parentDir: string,
+): Promise<ExportSummary> {
+  return call('export_evidence_pack', { exportDate, parentDir });
 }

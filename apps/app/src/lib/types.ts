@@ -90,3 +90,12 @@ export interface NewEntryInput {
   supersedesId: string | null;
   mediaPaths: string[];
 }
+
+export interface ExportSummary {
+  path: string;
+  exportDate: string;
+  entryCount: number;
+  mediaCount: number;
+  chainHead: string;
+  manifestSha256: string;
+}

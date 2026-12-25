@@ -96,3 +96,7 @@ export function formatBytes(n: number): string {
   }
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
+
+export function localDateString(now: Date = new Date()): string {
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+}

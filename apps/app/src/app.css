@@ -504,3 +504,24 @@ button:disabled {
   font-size: 0.85rem;
   color: #52606d;
 }
+
+.export-date {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.85rem;
+  color: #52606d;
+}
+
+.export-date input {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid #c3cad3;
+  border-radius: 6px;
+  background: #ffffff;
+}
+
+.export-hint {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  color: #52606d;
+}

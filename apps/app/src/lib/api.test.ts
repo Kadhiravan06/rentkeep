@@ -99,6 +99,13 @@ describe('api client', () => {
 
     await api.deleteReminder('id');
     expect(mockInvoke).toHaveBeenCalledWith('delete_reminder', { id: 'id' });
+    mockInvoke.mockClear();
+
+    await api.exportEvidencePack('2026-12-25', '/tmp/exports');
+    expect(mockInvoke).toHaveBeenCalledWith('export_evidence_pack', {
+      exportDate: '2026-12-25',
+      parentDir: '/tmp/exports',
+    });
   });
 
   it('wraps rejected invoke errors as Error with a clean message', async () => {

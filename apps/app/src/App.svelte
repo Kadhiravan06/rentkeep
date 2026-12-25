@@ -12,6 +12,7 @@
   import SearchPanel from './components/SearchPanel.svelte';
   import RemindersPanel from './components/RemindersPanel.svelte';
   import { dispatchDueReminders, NOTIFY_INTERVAL_MS } from './lib/notifications';
+  import { localDateString } from './lib/time';
   import type { EntryView, NewEntryInput, VaultSnapshot } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
@@ -23,6 +24,7 @@
   let activeTab = $state<Tab>('timeline');
   let selectedEntry = $state<EntryView | null>(null);
   let addingEntry = $state(false);
+  let exportDate = $state(localDateString());
   const notifiedIds = new Set<string>();
 
   function messageOf(err: unknown): string {
@@ -143,11 +145,33 @@
     }
   }
 
-  function handleExport(): void {
-    if (snapshot?.info.readOnly) {
+  async function handleExport(): Promise<void> {
+    if (busy || !snapshot || snapshot.info.readOnly || exportDate.trim() === '') {
       return;
     }
-    notice = 'Evidence pack export is implemented in M3.';
+    busy = true;
+    error = null;
+    try {
+      const parentDir = await dialogs.pickExportDirectory();
+      if (!parentDir) {
+        return;
+      }
+      notice = null;
+      const result = await api.exportEvidencePack(exportDate, parentDir);
+      notice = `Exported evidence pack to ${result.path} (${result.entryCount} entries, ${result.mediaCount} media, manifest ${result.manifestSha256}).`;
+    } catch (err) {
+      error = messageOf(err);
+      if (snapshot) {
+        try {
+          snapshot = await api.verifyVault();
+          syncSelection();
+        } catch {
+          // keep the previous snapshot; the error above is already shown
+        }
+      }
+    } finally {
+      busy = false;
+    }
   }
 
   async function handleAddEntry(input: NewEntryInput): Promise<void> {
@@ -301,13 +325,22 @@
           </div>
         </dl>
         <div class="vault-actions">
+          <label class="export-date">
+            Export date
+            <input
+              type="date"
+              aria-label="Export date"
+              bind:value={exportDate}
+              disabled={busy || snapshot.info.readOnly}
+            />
+          </label>
           <button type="button" onclick={() => handleRecheck()} disabled={busy}>
             Re-verify
           </button>
           <button
             type="button"
             onclick={() => handleExport()}
-            disabled={snapshot.info.readOnly}
+            disabled={busy || snapshot.info.readOnly}
           >
             Export full evidence pack
           </button>
@@ -315,6 +348,10 @@
             Close vault
           </button>
         </div>
+        <p class="export-hint">
+          Writes evidence-pack-YYYY-MM-DD/ (evidence-pack.pdf, manifest.json and original
+          media) into a folder you choose.
+        </p>
       </div>
     </header>
 
