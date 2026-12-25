@@ -218,6 +218,26 @@ pub struct ExportSummaryView {
     pub manifest_sha256: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultCopyView {
+    pub path: String,
+    pub filename: String,
+    pub byte_len: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShareExportView {
+    pub archive_path: String,
+    pub archive_filename: String,
+    pub export_date: String,
+    pub entry_count: u64,
+    pub media_count: u64,
+    pub chain_head: String,
+    pub manifest_sha256: String,
+}
+
 impl From<tenant_evidence_evidence::PackSummary> for ExportSummaryView {
     fn from(summary: tenant_evidence_evidence::PackSummary) -> Self {
         Self {
@@ -354,6 +374,51 @@ mod tests {
         assert_eq!(value["manifestSha256"], "cd".repeat(32));
         assert!(value.get("export_date").is_none());
         assert!(value.get("entry_count").is_none());
+        assert!(value.get("manifest_sha256").is_none());
+    }
+
+    #[test]
+    fn vault_copy_and_share_export_views_serialize_camel_case() {
+        let copy = VaultCopyView {
+            path: "/cache/share/tenant-evidence-vault-1234abcd.sqlite3".into(),
+            filename: "tenant-evidence-vault-1234abcd.sqlite3".into(),
+            byte_len: 4096,
+        };
+        let value = serde_json::to_value(copy).unwrap();
+        assert_eq!(
+            value["path"],
+            "/cache/share/tenant-evidence-vault-1234abcd.sqlite3"
+        );
+        assert_eq!(value["filename"], "tenant-evidence-vault-1234abcd.sqlite3");
+        assert_eq!(value["byteLen"], 4096);
+        assert!(value.get("byte_len").is_none());
+
+        let share = ShareExportView {
+            archive_path: "/cache/share/evidence-pack-2026-12-25.zip".into(),
+            archive_filename: "evidence-pack-2026-12-25.zip".into(),
+            export_date: "2026-12-25".into(),
+            entry_count: 2,
+            media_count: 1,
+            chain_head: "ab".repeat(32),
+            manifest_sha256: "cd".repeat(32),
+        };
+        let value = serde_json::to_value(share).unwrap();
+        assert_eq!(
+            value["archivePath"],
+            "/cache/share/evidence-pack-2026-12-25.zip"
+        );
+        assert_eq!(value["archiveFilename"], "evidence-pack-2026-12-25.zip");
+        assert_eq!(value["exportDate"], "2026-12-25");
+        assert_eq!(value["entryCount"], 2);
+        assert_eq!(value["mediaCount"], 1);
+        assert_eq!(value["chainHead"], "ab".repeat(32));
+        assert_eq!(value["manifestSha256"], "cd".repeat(32));
+        assert!(value.get("archive_path").is_none());
+        assert!(value.get("archive_filename").is_none());
+        assert!(value.get("export_date").is_none());
+        assert!(value.get("entry_count").is_none());
+        assert!(value.get("media_count").is_none());
+        assert!(value.get("chain_head").is_none());
         assert!(value.get("manifest_sha256").is_none());
     }
 }

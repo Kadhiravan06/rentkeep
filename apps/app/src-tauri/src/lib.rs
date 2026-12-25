@@ -1,5 +1,6 @@
 //! Tauri shell for tenant-evidence (desktop M2; Android shell in M4).
 
+pub mod archive;
 pub mod error;
 pub mod media;
 pub mod session;

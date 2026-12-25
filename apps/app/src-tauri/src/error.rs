@@ -15,6 +15,12 @@ pub enum AppError {
     InvalidMedia(String),
     #[error(transparent)]
     Export(#[from] tenant_evidence_evidence::EvidenceError),
+    #[error("archive error: {0}")]
+    Archive(String),
+    #[error("configuration error: {0}")]
+    Config(String),
+    #[error("{0}")]
+    Mobile(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

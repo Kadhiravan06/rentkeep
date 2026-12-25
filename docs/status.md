@@ -4,10 +4,11 @@ Last updated: 2026-12-25
 
 ## Current
 
-- Milestone: M3 — Evidence pack complete and merged locally to `main` at `b279cb7`
-- Task: M3 closed — next: write and execute the M4 plan (Android app)
-- Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` complete and merged; previous
-  M2 plan complete and merged locally at `c257a12`
+- Milestone: M4 — Android app (branch `m4-android`, not yet merged)
+- Task: M4 Task 1 — Android project, manifest and offline audit (in progress; waiting on
+  local Android SDK/emulator download); M4 Task 2 backend complete and committed
+- Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
+  merged locally at `b279cb7`
 - Last commit: see `git log -1` (M3 merge ledger record)
 - Last verification: full direct-equivalent gate on `main` at `b279cb7` —
   `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
@@ -24,8 +25,13 @@ Last updated: 2026-12-25
 
 ## Next action
 
-Write and execute the M4 plan (Android app) per `docs/milestones.md` and
-`docs/plan.md`. Nothing is pushed and no remote exists; ask before any push/remote.
+Execute M4 plan tasks on branch `m4-android`: Task 1 generates the Android project and
+offline manifest posture, then Tasks 2–5 add the backend transfer/archive, Kotlin
+plugin, mobile UI and reminders, then Task 6 documents and runs emulator acceptance.
+Nothing is pushed and no remote exists; ask before any push/remote.
+Android toolchain setup (SDK cmdline-tools, platform 37, build-tools, NDK, Temurin JDK
+21, rustup Android targets, emulator/system image) is being installed under
+`$HOME/Android` and `$HOME/.cargo`/`$HOME/.rustup` (no PATH edits).
 `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo test --workspace`, frontend
@@ -34,10 +40,18 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Blockers
 
-None.
+- M4 APK build requires Android SDK/NDK/Rust Android targets/emulator; installation is in
+  progress locally under `$HOME/Android`. No device attached; emulator/KVM is available.
 
 ## Completed
 
+- 2026-12-25: M4 Task 2 — deterministic stored ZIP archive writer (`archive.rs`: CRC-32,
+  UTF-8 names, fixed DOS timestamp, sorted entries, symlink/special/non-UTF-8 rejection,
+  atomic temp+rename, cleanup); `Session` app-private live-vault create/open, validated
+  atomic import (invalid leaves live file/session untouched, tampered imports read-only
+  without repair), byte-identical vault copy export, and gated evidence-pack ZIP share
+  export with staging cleanup; `VaultCopyView`/`ShareExportView` camelCase; app tests
+  (42 unit + 1 acceptance) and clippy clean.
 - 2026-12-25: merged `m3-evidence-pack` into `main` locally (fast-forward to `b279cb7`),
   reran the full direct-equivalent gate on `main` (all green: fmt, offline, docs,
   svelte-check 0/0, 92 frontend tests across 14 files, vite build, workspace clippy clean,

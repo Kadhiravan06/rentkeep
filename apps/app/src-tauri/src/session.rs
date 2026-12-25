@@ -1,15 +1,18 @@
 //! Testable app session: one open vault plus the latest verification report.
 //! Every mutation and the export gate fail closed when verification fails.
 
+use crate::archive::zip_directory;
 use crate::error::AppError;
 use crate::media::{
     data_url, inspect_media_file, read_media_file, MAX_MEDIA_BYTES, MAX_MEDIA_PATHS,
 };
 use crate::views::{
     EntryView, ExportSummaryView, MediaData, MediaDraft, NewEntryInput, ReminderView, RoomView,
-    VaultInfo, VaultSnapshot, VerificationView,
+    ShareExportView, VaultCopyView, VaultInfo, VaultSnapshot, VerificationView,
 };
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tenant_evidence_core::{
     detect_image_mime, from_hex_32, to_hex, ChainError, EntryKind, NewEntry, Vault, VaultError,
@@ -20,6 +23,47 @@ struct OpenVault {
     vault: Vault,
     path: String,
     verification: VerificationReport,
+}
+
+const MAX_VAULT_IMPORT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn ensure_private_dir(dir: &Path) -> Result<(), AppError> {
+    fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn create_private_temp(dir: &Path, prefix: &str) -> Result<(PathBuf, File), AppError> {
+    let pid = std::process::id();
+    for attempt in 0..1_000u32 {
+        let path = dir.join(format!(".{prefix}-{pid}-{attempt}.tmp"));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Err(AppError::Config(
+        "could not create a temporary file".to_string(),
+    ))
+}
+
+fn copy_regular_file(source: &Path, dest: &mut File) -> Result<u64, AppError> {
+    let mut source_file = File::open(source)?;
+    let copied = io::copy(&mut source_file, dest)?;
+    dest.sync_all()?;
+    Ok(copied)
 }
 
 fn verification_error_report(reason: String) -> VerificationReport {
@@ -206,6 +250,200 @@ impl Session {
         let open = self.open.as_mut().ok_or(AppError::NoVaultOpen)?;
         open.vault.delete_room(room_id)?;
         self.snapshot()
+    }
+
+    /// Fixed app-private path of the Android live vault.
+    pub fn live_vault_path(data_dir: &Path) -> PathBuf {
+        data_dir.join("vault.sqlite3")
+    }
+
+    pub fn create_live_vault(
+        &mut self,
+        data_dir: &Path,
+        now_ms: i64,
+    ) -> Result<VaultSnapshot, AppError> {
+        ensure_private_dir(data_dir)?;
+        let path = Self::live_vault_path(data_dir);
+        let vault = Vault::create(&path, now_ms)?;
+        let verification = vault.verify()?;
+        let candidate = OpenVault {
+            vault,
+            path: path.to_string_lossy().into_owned(),
+            verification,
+        };
+        let snapshot = Self::snapshot_of(&candidate)?;
+        self.open = Some(candidate);
+        Ok(snapshot)
+    }
+
+    pub fn open_live_vault(&mut self, data_dir: &Path) -> Result<VaultSnapshot, AppError> {
+        let path = Self::live_vault_path(data_dir);
+        let vault = Vault::open(&path)?;
+        let verification = vault.verify()?;
+        let candidate = OpenVault {
+            vault,
+            path: path.to_string_lossy().into_owned(),
+            verification,
+        };
+        let snapshot = Self::snapshot_of(&candidate)?;
+        self.open = Some(candidate);
+        Ok(snapshot)
+    }
+
+    /// Replace the app-private live vault with a validated copy of `candidate_src`.
+    /// Invalid candidates and I/O failures leave the live file and current session
+    /// untouched. A valid vault with a failed verification report is imported as-is and
+    /// opened read-only; it is never repaired.
+    pub fn import_live_vault(
+        &mut self,
+        data_dir: &Path,
+        candidate_src: &Path,
+    ) -> Result<VaultSnapshot, AppError> {
+        let metadata = fs::symlink_metadata(candidate_src)?;
+        if !metadata.file_type().is_file() {
+            return Err(AppError::Mobile(
+                "import source must be a regular vault file".to_string(),
+            ));
+        }
+        if metadata.len() > MAX_VAULT_IMPORT_BYTES {
+            return Err(AppError::Mobile(
+                "vault file is too large (limit 2 GB)".to_string(),
+            ));
+        }
+        ensure_private_dir(data_dir)?;
+        let live = Self::live_vault_path(data_dir);
+        let (temp, mut temp_file) = create_private_temp(data_dir, "vault-import")?;
+        let copy_result = copy_regular_file(candidate_src, &mut temp_file);
+        drop(temp_file);
+        if let Err(err) = copy_result {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        let prepared = (|| -> Result<(OpenVault, VaultSnapshot), AppError> {
+            let vault = Vault::open(&temp)?;
+            let verification = vault.verify()?;
+            let candidate = OpenVault {
+                vault,
+                path: live.to_string_lossy().into_owned(),
+                verification,
+            };
+            let snapshot = Self::snapshot_of(&candidate)?;
+            Ok((candidate, snapshot))
+        })();
+        let (candidate, snapshot) = match prepared {
+            Ok(value) => value,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        if let Err(err) = fs::rename(&temp, &live) {
+            let _ = fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        self.open = Some(candidate);
+        Ok(snapshot)
+    }
+
+    /// Copy the open app-private live vault into `share_dir` for explicit sharing.
+    pub fn export_live_vault_copy(
+        &self,
+        data_dir: &Path,
+        share_dir: &Path,
+    ) -> Result<VaultCopyView, AppError> {
+        let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        let live = Self::live_vault_path(data_dir);
+        if open.path != live.to_string_lossy() {
+            return Err(AppError::Mobile(
+                "the app-private live vault is not open".to_string(),
+            ));
+        }
+        let vault_id = open.vault.vault_id()?;
+        let prefix: String = vault_id
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        let prefix = if prefix.is_empty() {
+            "vault".to_string()
+        } else {
+            prefix
+        };
+        let filename = format!("tenant-evidence-vault-{prefix}.sqlite3");
+        ensure_private_dir(share_dir)?;
+        let target = share_dir.join(&filename);
+        let (temp, mut temp_file) = create_private_temp(share_dir, "vault-copy")?;
+        let copy_result = copy_regular_file(&live, &mut temp_file);
+        drop(temp_file);
+        let result = copy_result.and_then(|copied| {
+            fs::rename(&temp, &target)?;
+            Ok(copied)
+        });
+        let byte_len = match result {
+            Ok(len) => len,
+            Err(err) => {
+                let _ = fs::remove_file(&temp);
+                return Err(err);
+            }
+        };
+        Ok(VaultCopyView {
+            path: target.to_string_lossy().into_owned(),
+            filename,
+            byte_len,
+        })
+    }
+
+    /// Export a verified evidence pack and wrap it in a stored ZIP under `share_dir` for
+    /// the Android share sheet. The live vault file is never shared or modified.
+    pub fn export_evidence_pack_share(
+        &mut self,
+        export_date: &str,
+        work_root: &Path,
+        share_dir: &Path,
+        now_ms: i64,
+    ) -> Result<ShareExportView, AppError> {
+        self.ensure_export_allowed()?;
+        tenant_evidence_evidence::validate_export_date(export_date)?;
+        let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
+        ensure_private_dir(work_root)?;
+        ensure_private_dir(share_dir)?;
+        let pid = std::process::id();
+        let mut staging = None;
+        for attempt in 0..1_000u32 {
+            let candidate = work_root.join(format!(".share-export-{pid}-{now_ms}-{attempt}"));
+            match fs::create_dir(&candidate) {
+                Ok(()) => {
+                    staging = Some(candidate);
+                    break;
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let staging = staging.ok_or_else(|| {
+            AppError::Config("could not create an export staging directory".to_string())
+        })?;
+        let result = (|| -> Result<ShareExportView, AppError> {
+            let summary = tenant_evidence_evidence::write_pack(&open.vault, export_date, &staging)?;
+            let pack_dir = staging.join(tenant_evidence_evidence::pack_dir_name(export_date));
+            let archive_filename = format!(
+                "{}.zip",
+                tenant_evidence_evidence::pack_dir_name(export_date)
+            );
+            let archive_path = share_dir.join(&archive_filename);
+            zip_directory(&pack_dir, &archive_path)?;
+            Ok(ShareExportView {
+                archive_path: archive_path.to_string_lossy().into_owned(),
+                archive_filename,
+                export_date: summary.export_date,
+                entry_count: summary.entry_count,
+                media_count: summary.media_count,
+                chain_head: summary.chain_head,
+                manifest_sha256: summary.manifest_sha256,
+            })
+        })();
+        let _ = fs::remove_dir_all(&staging);
+        result
     }
 
     pub fn ensure_export_allowed(&mut self) -> Result<(), AppError> {
@@ -1486,5 +1724,362 @@ mod tests {
             Session::new().export_evidence_pack("2026-12-25", &parent.path().to_string_lossy()),
             Err(AppError::NoVaultOpen)
         ));
+    }
+
+    fn extract_stored_zip(bytes: &[u8], out: &Path) {
+        let eocd = (0..=bytes.len() - 22)
+            .rev()
+            .find(|&pos| u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()) == 0x0605_4b50)
+            .expect("EOCD");
+        let total = u16::from_le_bytes(bytes[eocd + 10..eocd + 12].try_into().unwrap()) as usize;
+        let mut pos = u32::from_le_bytes(bytes[eocd + 16..eocd + 20].try_into().unwrap()) as usize;
+        for _ in 0..total {
+            assert_eq!(
+                u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap()),
+                0x0201_4b50
+            );
+            let size = u32::from_le_bytes(bytes[pos + 20..pos + 24].try_into().unwrap()) as usize;
+            let name_len =
+                u16::from_le_bytes(bytes[pos + 28..pos + 30].try_into().unwrap()) as usize;
+            let extra_len =
+                u16::from_le_bytes(bytes[pos + 30..pos + 32].try_into().unwrap()) as usize;
+            let comment_len =
+                u16::from_le_bytes(bytes[pos + 32..pos + 34].try_into().unwrap()) as usize;
+            let local_offset =
+                u32::from_le_bytes(bytes[pos + 42..pos + 46].try_into().unwrap()) as usize;
+            let name = String::from_utf8(bytes[pos + 46..pos + 46 + name_len].to_vec()).unwrap();
+            pos += 46 + name_len + extra_len + comment_len;
+            let local = &bytes[local_offset..];
+            let local_name_len = u16::from_le_bytes(local[26..28].try_into().unwrap()) as usize;
+            let local_extra_len = u16::from_le_bytes(local[28..30].try_into().unwrap()) as usize;
+            let start = 30 + local_name_len + local_extra_len;
+            let path = out.join(&name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &local[start..start + size]).unwrap();
+        }
+    }
+
+    fn assert_no_temp_files(dir: &Path) {
+        let leftovers: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('.'))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn live_vault_create_open_round_trip_and_refuses_existing() {
+        let data = tempfile::tempdir().unwrap();
+        let live = Session::live_vault_path(data.path());
+        assert_eq!(live, data.path().join("vault.sqlite3"));
+        let mut session = Session::new();
+        let snapshot = session.create_live_vault(data.path(), 1_000).unwrap();
+        assert_eq!(snapshot.info.path, live.to_string_lossy());
+        assert_eq!(snapshot.info.created_at, 1_000);
+        assert_eq!(snapshot.info.entry_count, 0);
+        let vault_id = snapshot.info.vault_id.clone();
+        let snapshot = session.add_room("Kitchen").unwrap();
+        let kitchen = snapshot.rooms[0].id.clone();
+        let snapshot = session
+            .append_entry(
+                NewEntryInput {
+                    kind: "condition".into(),
+                    room_id: Some(kitchen.clone()),
+                    title: "Leaking tap".into(),
+                    body: "drips".into(),
+                    occurred_at: None,
+                    supersedes_id: None,
+                    media_paths: vec![],
+                },
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(snapshot.entries.len(), 1);
+        assert!(live.is_file());
+
+        let mut other = Session::new();
+        assert!(matches!(
+            other.create_live_vault(data.path(), 3_000),
+            Err(AppError::Vault(VaultError::AlreadyExists))
+        ));
+        let snapshot = other.open_live_vault(data.path()).unwrap();
+        assert_eq!(snapshot.info.vault_id, vault_id);
+        assert_eq!(snapshot.info.path, live.to_string_lossy());
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_eq!(snapshot.rooms[0].id, kitchen);
+        assert_eq!(snapshot.entries.len(), 1);
+        assert!(!snapshot.info.read_only);
+
+        let empty = tempfile::tempdir().unwrap();
+        let mut fresh = Session::new();
+        match fresh.open_live_vault(empty.path()) {
+            Err(AppError::Vault(VaultError::Io(err))) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+            }
+            other => panic!("expected Io NotFound, got {other:?}"),
+        }
+        assert!(!Session::live_vault_path(empty.path()).exists());
+    }
+
+    #[test]
+    fn import_live_vault_replaces_atomically_and_rejects_invalid() {
+        let data = tempfile::tempdir().unwrap();
+        let live = Session::live_vault_path(data.path());
+        let mut session = Session::new();
+        session.create_live_vault(data.path(), 1_000).unwrap();
+        session.add_room("Kitchen").unwrap();
+        let original_id = session.snapshot().unwrap().info.vault_id.clone();
+        let original_bytes = std::fs::read(&live).unwrap();
+
+        let incoming = tempfile::tempdir().unwrap();
+        let candidate = incoming.path().join("incoming.sqlite3");
+        let candidate_id;
+        {
+            let mut vault = Vault::create(&candidate, 5_000).unwrap();
+            candidate_id = vault.vault_id().unwrap();
+            vault
+                .append_entry(NewEntry {
+                    kind: EntryKind::Condition,
+                    room_id: None,
+                    title: "Imported entry".into(),
+                    body: "from desktop".into(),
+                    occurred_at: None,
+                    recorded_at: 6_000,
+                    supersedes_id: None,
+                    media: vec![],
+                })
+                .unwrap();
+        }
+        let candidate_bytes = std::fs::read(&candidate).unwrap();
+
+        let bad = incoming.path().join("not-a-vault.sqlite3");
+        std::fs::write(&bad, b"not a vault").unwrap();
+        assert!(session.import_live_vault(data.path(), &bad).is_err());
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+        let snapshot = session.snapshot().unwrap();
+        assert_eq!(snapshot.info.vault_id, original_id);
+        assert_eq!(snapshot.rooms.len(), 1);
+        assert_no_temp_files(data.path());
+
+        let missing = incoming.path().join("missing.sqlite3");
+        assert!(matches!(
+            session.import_live_vault(data.path(), &missing),
+            Err(AppError::Io(_))
+        ));
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+        assert_eq!(session.snapshot().unwrap().info.vault_id, original_id);
+
+        assert!(session
+            .import_live_vault(data.path(), incoming.path())
+            .is_err());
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&candidate, incoming.path().join("link.sqlite3")).unwrap();
+            assert!(session
+                .import_live_vault(data.path(), &incoming.path().join("link.sqlite3"))
+                .is_err());
+            assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+        }
+
+        let snapshot = session.import_live_vault(data.path(), &candidate).unwrap();
+        assert_eq!(snapshot.info.vault_id, candidate_id);
+        assert_eq!(snapshot.info.path, live.to_string_lossy());
+        assert_eq!(snapshot.info.entry_count, 1);
+        assert_eq!(snapshot.entries[0].title, "Imported entry");
+        assert!(!snapshot.info.read_only);
+        assert_eq!(std::fs::read(&live).unwrap(), candidate_bytes);
+        assert_no_temp_files(data.path());
+
+        // A valid-but-tampered vault imports as-is and opens read-only.
+        let tampered = incoming.path().join("tampered.sqlite3");
+        std::fs::copy(&candidate, &tampered).unwrap();
+        {
+            let conn = rusqlite::Connection::open(&tampered).unwrap();
+            conn.execute("UPDATE entries SET title='Changed' WHERE seq=1", [])
+                .unwrap();
+        }
+        let tampered_bytes = std::fs::read(&tampered).unwrap();
+        let snapshot = session.import_live_vault(data.path(), &tampered).unwrap();
+        assert!(snapshot.info.read_only);
+        assert!(!snapshot.info.verification.ok);
+        assert_eq!(snapshot.info.verification.failure_seq, Some(1));
+        assert_eq!(std::fs::read(&live).unwrap(), tampered_bytes);
+        assert!(matches!(
+            session.add_room("Hall"),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+        assert_no_temp_files(data.path());
+    }
+
+    #[test]
+    fn export_live_vault_copy_is_byte_identical_and_deterministic() {
+        let data = tempfile::tempdir().unwrap();
+        let share = tempfile::tempdir().unwrap();
+        let share_dir = share.path().join("nested").join("share");
+        let mut session = Session::new();
+        let snapshot = session.create_live_vault(data.path(), 1_000).unwrap();
+        let vault_id = snapshot.info.vault_id.clone();
+        session
+            .append_entry(input("note", "Copy me", vec![]), 2_000)
+            .unwrap();
+        let live = Session::live_vault_path(data.path());
+        let live_bytes = std::fs::read(&live).unwrap();
+
+        let copy = session
+            .export_live_vault_copy(data.path(), &share_dir)
+            .unwrap();
+        let prefix: String = vault_id
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        assert_eq!(
+            copy.filename,
+            format!("tenant-evidence-vault-{prefix}.sqlite3")
+        );
+        assert_eq!(copy.path, share_dir.join(&copy.filename).to_string_lossy());
+        assert_eq!(copy.byte_len, live_bytes.len() as u64);
+        let copy_path = Path::new(&copy.path);
+        assert_eq!(std::fs::read(copy_path).unwrap(), live_bytes);
+        assert_no_temp_files(&share_dir);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(copy_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let reopened = Vault::open(copy_path).unwrap();
+        let report = reopened.verify().unwrap();
+        assert!(report.ok);
+        assert_eq!(reopened.entry_count().unwrap(), 1);
+
+        let second = session
+            .export_live_vault_copy(data.path(), &share_dir)
+            .unwrap();
+        assert_eq!(second, copy);
+        assert_eq!(std::fs::read(copy_path).unwrap(), live_bytes);
+
+        let foreign = tempfile::tempdir().unwrap();
+        let foreign_path = foreign.path().join("other.sqlite3");
+        let mut foreign_session = Session::new();
+        let other_snapshot = foreign_session
+            .create_vault(&foreign_path.to_string_lossy(), 3_000)
+            .unwrap();
+        assert_ne!(other_snapshot.info.vault_id, vault_id);
+        assert!(matches!(
+            foreign_session.export_live_vault_copy(data.path(), &share_dir),
+            Err(AppError::Mobile(_))
+        ));
+        assert!(matches!(
+            Session::new().export_live_vault_copy(data.path(), &share_dir),
+            Err(AppError::NoVaultOpen)
+        ));
+    }
+
+    #[test]
+    fn export_evidence_pack_share_zips_verified_pack_and_blocks_read_only() {
+        let data = tempfile::tempdir().unwrap();
+        let mut session = Session::new();
+        session.create_live_vault(data.path(), 1_000).unwrap();
+        let snapshot = session.add_room("Kitchen").unwrap();
+        let kitchen = snapshot.rooms[0].id.clone();
+        let media_dir = tempfile::tempdir().unwrap();
+        let photo = write_file(&media_dir, "photo.jpg", &JPEG_BYTES);
+        let snapshot = session
+            .append_entry(
+                NewEntryInput {
+                    kind: "condition".into(),
+                    room_id: Some(kitchen),
+                    title: "Leaking tap".into(),
+                    body: "Kitchen sink drips".into(),
+                    occurred_at: None,
+                    supersedes_id: None,
+                    media_paths: vec![photo],
+                },
+                2_000,
+            )
+            .unwrap();
+
+        let work_root = tempfile::tempdir().unwrap();
+        let share = tempfile::tempdir().unwrap();
+        let view = session
+            .export_evidence_pack_share("2026-12-25", work_root.path(), share.path(), 12_345)
+            .unwrap();
+        assert_eq!(view.archive_filename, "evidence-pack-2026-12-25.zip");
+        assert_eq!(
+            view.archive_path,
+            share.path().join(&view.archive_filename).to_string_lossy()
+        );
+        assert_eq!(view.export_date, "2026-12-25");
+        assert_eq!(view.entry_count, 1);
+        assert_eq!(view.media_count, 1);
+        assert_eq!(view.chain_head, snapshot.info.chain_head);
+        assert_eq!(view.manifest_sha256.len(), 64);
+        let archive = Path::new(&view.archive_path);
+        assert!(archive.is_file());
+        assert_no_temp_files(share.path());
+        assert_no_temp_files(work_root.path());
+
+        let extracted_root = tempfile::tempdir().unwrap();
+        let extracted = extracted_root.path().join("evidence-pack-2026-12-25");
+        extract_stored_zip(&std::fs::read(archive).unwrap(), &extracted);
+        let report = tenant_evidence_evidence::verify_pack(&extracted).unwrap();
+        assert!(report.ok, "pack failed: {:?}", report.first_failure);
+        assert_eq!(report.entries_checked, 1);
+        assert_eq!(report.media_checked, 1);
+        assert_eq!(report.manifest_sha256, view.manifest_sha256);
+
+        // Desktop export of the same vault produces identical manifest and PDF bytes.
+        let desktop_parent = tempfile::tempdir().unwrap();
+        let desktop = session
+            .export_evidence_pack("2026-12-25", &desktop_parent.path().to_string_lossy())
+            .unwrap();
+        let desktop_dir = Path::new(&desktop.path);
+        assert_eq!(
+            std::fs::read(extracted.join("manifest.json")).unwrap(),
+            std::fs::read(desktop_dir.join("manifest.json")).unwrap()
+        );
+        assert_eq!(
+            std::fs::read(extracted.join("evidence-pack.pdf")).unwrap(),
+            std::fs::read(desktop_dir.join("evidence-pack.pdf")).unwrap()
+        );
+
+        // Exporting again replaces the cache copy and cleans staging.
+        let again = session
+            .export_evidence_pack_share("2026-12-25", work_root.path(), share.path(), 12_346)
+            .unwrap();
+        assert_eq!(again.archive_path, view.archive_path);
+        assert_no_temp_files(work_root.path());
+        assert_no_temp_files(share.path());
+
+        // Invalid date fails before creating any work/share directories.
+        let fresh_work = work_root.path().join("fresh-work");
+        let fresh_share = share.path().join("fresh-share");
+        assert!(matches!(
+            session.export_evidence_pack_share("2026-02-29", &fresh_work, &fresh_share, 1),
+            Err(AppError::Export(
+                tenant_evidence_evidence::EvidenceError::InvalidExportDate(_)
+            ))
+        ));
+        assert!(!fresh_work.exists());
+        assert!(!fresh_share.exists());
+
+        // Tamper with the live vault: share export is refused and creates nothing.
+        {
+            let conn = rusqlite::Connection::open(Session::live_vault_path(data.path())).unwrap();
+            conn.execute("UPDATE entries SET title='Tampered' WHERE seq=1", [])
+                .unwrap();
+        }
+        let blocked_work = work_root.path().join("blocked-work");
+        let blocked_share = share.path().join("blocked-share");
+        assert!(matches!(
+            session.export_evidence_pack_share("2026-12-25", &blocked_work, &blocked_share, 2),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+        assert!(!blocked_work.exists());
+        assert!(!blocked_share.exists());
     }
 }
