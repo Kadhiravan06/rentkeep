@@ -4,23 +4,31 @@ Last updated: 2026-12-25
 
 ## Current
 
-- Milestone: M3 — Evidence pack (implementation complete; whole-branch review findings fixed; ready for local merge to `main`)
-- Task: Whole-branch review fix pass complete — next: merge `m3-evidence-pack` locally to `main`, rerun gate on `main`, delete branch, then write/execute M4 plan
-- Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` (7 tasks; branch
-  `m3-evidence-pack`); previous M2 plan complete and merged locally at `c257a12`
-- Last commit: see `git log -1` (review fix pass)
-- Last verification: review fix full direct-equivalent gate — `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check` 0 errors/warnings; `npm --prefix apps/app run test` 92 passed across 14 files; `npm --prefix apps/app run build` succeeded; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → app 31 unit + 1 acceptance, CLI 3 verify_vault + 3 verify_pack, core 55, evidence 22; `./scripts/check-docs.sh` → `docs ok`; `cargo build -p tenant-evidence-app` succeeded. Earlier real-vault CLI verification: `./target/debug/tenant-evidence verify-pack` → `OK: 2 entries, 1 media checked, chain head e9793fa2..., manifest 712871e5...` exit 0; tampered media copy → `FAIL at media/...: media hash mismatch: ...` exit 1; missing dir → `error: not a directory: ...` exit 2; PDF grep confirmed required wording present and "court-admissible" absent.
+- Milestone: M3 — Evidence pack complete and merged locally to `main` at `b279cb7`
+- Task: M3 closed — next: write and execute the M4 plan (Android app)
+- Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` complete and merged; previous
+  M2 plan complete and merged locally at `c257a12`
+- Last commit: see `git log -1` (M3 merge ledger record)
+- Last verification: full direct-equivalent gate on `main` at `b279cb7` —
+  `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
+  `./scripts/check-docs.sh` → `docs ok`; `npm --prefix apps/app run check` 0 errors/warnings;
+  `npm --prefix apps/app run test` 92 passed across 14 files; `npm --prefix apps/app run build`
+  succeeded; `cargo clippy --workspace --all-targets -- -D warnings` clean;
+  `cargo test --workspace` → app 31 unit + 1 acceptance, CLI 3 verify_vault + 3 verify_pack,
+  core 55, evidence 22; `cargo build -p tenant-evidence-app` succeeded. Earlier real-vault
+  CLI verification: `./target/debug/tenant-evidence verify-pack` → `OK: 2 entries, 1 media
+  checked, chain head e9793fa2..., manifest 712871e5...` exit 0; tampered media copy →
+  `FAIL at media/...: media hash mismatch: ...` exit 1; missing dir → `error: not a
+  directory: ...` exit 2; PDF grep confirmed required wording present and
+  "court-admissible" absent.
 
 ## Next action
 
-Fast-forward merge `m3-evidence-pack` into `main` locally, rerun the full
-direct-equivalent gate on `main`, record the merge in this ledger, delete the merged
-branch, then write and execute the M4 Android plan. Nothing is pushed and no remote
-exists; ask before any push/remote.
-Note: M2 is merged locally on `main` and the feature branch was deleted; nothing is
-pushed and no remote exists, so ask before any push/remote. `just` is not installed locally, so run the justfile commands
-directly (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy
---workspace --all-targets -- -D warnings`, `cargo test --workspace`, frontend
+Write and execute the M4 plan (Android app) per `docs/milestones.md` and
+`docs/plan.md`. Nothing is pushed and no remote exists; ask before any push/remote.
+`just` is not installed locally, so run the justfile commands directly
+(`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace`, frontend
 `npm --prefix apps/app run check|test|build`, `./scripts/check-docs.sh`); CI installs
 Node, runs `npm ci`, installs just, and runs `just check`.
 
@@ -30,6 +38,12 @@ None.
 
 ## Completed
 
+- 2026-12-25: merged `m3-evidence-pack` into `main` locally (fast-forward to `b279cb7`),
+  reran the full direct-equivalent gate on `main` (all green: fmt, offline, docs,
+  svelte-check 0/0, 92 frontend tests across 14 files, vite build, workspace clippy clean,
+  cargo test workspace app 31 unit + 1 acceptance, CLI 6, core 55, evidence 22, app build),
+  deleted the merged feature branch, and removed the M3 SDD scratch workspace. Nothing
+  pushed; no remote exists.
 - 2026-12-25: M3 whole-branch review fix pass (test-first) — shared core payload
   schema/shape validator (`validate_payload_shape`) applied by `Vault::verify`, `build_manifest`
   and `verify_pack`, with new `VerifyFailure::{UnsupportedSchema, MalformedPayload}`
