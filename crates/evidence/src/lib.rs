@@ -2,6 +2,7 @@
 
 pub mod error;
 pub mod manifest;
+pub mod pdf;
 
 pub use error::EvidenceError;
 pub use manifest::{
@@ -9,3 +10,4 @@ pub use manifest::{
     validate_export_date, PackEntry, PackManifest, PackMedia, MANIFEST_FILE, MEDIA_DIR,
     PACK_FORMAT, PDF_FILE,
 };
+pub use pdf::{format_utc_ms, render_pack_pdf};
