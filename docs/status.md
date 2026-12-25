@@ -5,11 +5,11 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M3 — Evidence pack (in progress)
-- Task: Task 1 — Evidence crate manifest v1 and shared error type (next)
+- Task: Task 2 — Deterministic PDF renderer (next)
 - Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` (7 tasks; branch
   `m3-evidence-pack`); previous M2 plan complete and merged locally at `c257a12`
 - Last commit: see `git log -1`
-- Last verification: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
+- Last verification: Task 1 — evidence manifest tests 6 pass, evidence clippy clean, docs ok. Prior: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
   clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
   (0 errors/warnings); `npm --prefix apps/app run test` (81 tests pass across 13 files);
   `npm --prefix apps/app run build` (succeeds); `cargo clippy --workspace --all-targets
@@ -35,6 +35,7 @@ None.
 
 ## Completed
 
+- 2026-12-25: M3 Task 1 — `crates/evidence` dependencies + ADR 0007, `EvidenceError`, manifest v1 structs/build/parse/canonical bytes/date+hash validation and tests. 6 evidence tests pass; evidence clippy clean; `docs ok`.
 - 2026-12-25: wrote M3 evidence-pack implementation plan (Tasks 1–7), indexed it in
   `docs/plan.md`, created branch `m3-evidence-pack`, and recorded ADR 0007 scope.
 - 2026-12-25: merged `m2-desktop-app` into `main` locally (fast-forward to `c257a12`),
