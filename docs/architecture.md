@@ -165,6 +165,17 @@ Interfaces blocks.
   agree with the payload. `room_id` is mutable grouping metadata, not hashed; the
   payload keeps the room name snapshot, so renaming a room does not invalidate the
   chain. Entry detail displays hashes as lowercase hex.
+- Payload schema/shape validation is shared in core (`tenant_evidence_core::
+  validate_payload_shape`): payload must be an object with `schema ==
+  "tenant-evidence/entry/v1"`, string `entry_id`/`title`/`body`, a valid `kind`, integer
+  `recorded_at`, nullable integer `occurred_at`, nullable string `room`/`supersedes_id`,
+  and a `media` array whose items are objects with lowercase 64-char hex `sha256`,
+  non-empty string `mime` and non-negative integer `byte_len`. `Vault::verify()` applies
+  it after canonical-JSON validation (failures `unsupported entry schema` /
+  `payload is malformed` even when the payload was rehashed), `build_manifest` rejects
+  invalid payloads with `InvalidManifest`, and `verify_pack` uses the same validator so
+  vault and pack verification agree. Vault `verify` on malformed shape is also enforced
+  by the app read-only gate.
 - Entry read/display/export paths parse `payload_json`; columns are used for
   joins/filtering only after verification.
 - Media validation: sniff bytes for JPEG (`FF D8 FF`), PNG (`89 50 4E 47 0D 0A 1A 0A`)
@@ -200,18 +211,28 @@ Interfaces blocks.
   - `parse_manifest` requires bytes equal to the canonical serialization of the parsed
     value, validates schema/fields, and rejects uppercase/short hashes, invalid dates,
     wrong format, entry-count mismatch and media `file` values other than
-    `media/<sha256>`. `build_manifest` derives entries/media from vault rows/payloads
-    (a malformed payload media array is an error) and uses the all-zero head for an empty
-    vault.
+    `media/<sha256>`. `build_manifest` validates each payload with the shared core shape
+    validator and derives entries/media from vault rows/payloads (a malformed payload is
+    an `InvalidManifest` error), and uses the all-zero head for an empty vault.
 - `media/<sha256>` — original bytes untouched, one file per unique media hash (duplicate
   media across entries is written and verified once), sorted by sha256 during writes.
-  Verification derives `media/<sha256>` from the validated hash rather than trusting a
-  manifest path, so path traversal cannot occur.
+  Original photo bytes are copied verbatim, so any embedded EXIF/GPS metadata is kept;
+  the app export hint warns about this. Verification derives `media/<sha256>` from the
+  validated hash rather than trusting a manifest path, so path traversal cannot occur.
+  Verification only reads regular files (symlinks and other non-regular entries are
+  rejected as `not a regular file`), compares the file length from metadata before
+  reading, and streams SHA-256 in 64 KiB chunks without loading whole media files into
+  memory.
 - Export covers the full vault chain only (MVP). `write_pack(vault, export_date,
   parent_dir)` validates the date, calls `vault.verify()` and refuses any failure with
-  `EvidenceError::VerificationFailed { seq, reason }`, requires `parent_dir` to be a
-  directory, refuses an existing `evidence-pack-<date>` target without overwriting, and
-  removes a partially created target on any later error. In the app,
+  `EvidenceError::VerificationFailed { seq, reason }` (including shared payload shape /
+  schema failures), requires `parent_dir` to be a directory, and refuses an existing
+  `evidence-pack-<date>` target (including an empty directory or symlink) without
+  overwriting. It writes into a hidden sibling staging directory
+  `.evidence-pack-<date>.partial-<pid>-<attempt>`, self-verifies the staged pack with
+  `verify_pack` before publishing (`EvidenceError::PackSelfCheck` on failure), and
+  atomically renames it to `evidence-pack-<date>`; any error cleans up the staging
+  directory, so no partial final pack is left behind. In the app,
   `Session::export_evidence_pack` first calls `ensure_export_allowed()` so failures
   surface as `AppError::ReadOnly` and no target folder is created; it does not mutate the
   vault.
@@ -249,30 +270,43 @@ Interfaces blocks.
     no wall clock, randomness, HashMap iteration or font/environment dependence beyond the
     pinned writer. Repeated renders of the same manifest/media/build/platform are
     byte-identical; manifest bytes are identical across platforms.
+  - PDF verification (`verify_pack`, failure location `evidence-pack.pdf`): requires a
+    regular non-empty file (symlinks rejected), `%PDF-1.4` header, trailing `%%EOF`,
+    matching `/CreationDate`/`/ModDate` and cover `Export date` for the manifest's
+    `export_date`, and cover/trailer markers for the manifest SHA-256 (`Manifest SHA-256`
+    and `/ID`), chain head, entry count and the exact disclaimer. It does not re-render
+    the PDF (byte-identical render is guaranteed for the same build/platform, not cross
+    platform), so the manifest and media remain the authoritative evidence and the PDF is
+    checked as a rendered convenience copy consistent with them; obvious replacement,
+    truncation, date edits or cover edits fail (`does not start with a PDF header`,
+    `does not end with %%EOF`, `metadata does not match the export date`,
+    `does not match the manifest`).
 - Generation order: build manifest bytes → hash manifest → render PDF embedding that
-  hash → write `manifest.json`, `evidence-pack.pdf` and every `media/<sha256>`.
-  `PackSummary` returns path, export_date, entry_count, media_count, chain_head and
-  manifest_sha256.
+  hash → write `manifest.json`, `evidence-pack.pdf` and every `media/<sha256>` into the
+  staging directory → self-verify with `verify_pack` → rename staging to the final
+  `evidence-pack-<date>` path. `PackSummary` returns path, export_date, entry_count,
+  media_count, chain_head and manifest_sha256.
 - `verify_pack(dir)` checks the pack standalone (no vault needed) and returns
   `PackVerifyReport { ok, entries_checked, media_checked, chain_head, manifest_sha256,
   first_failure: Option<PackFailure { location, reason }> }`; `PackFailure` displays as
-  `<location>: <reason>`. Checks in order: manifest readable and canonical/valid (failure
-  location `manifest.json`); per entry sequence contiguity (`entry <seq>`, reason
-  `sequence gap: expected entry <expected>, found <found>`), previous-hash linkage
-  (`previous entry hash does not match`), canonical payload, payload `entry_id` matching
-  manifest id, schema `tenant-evidence/entry/v1`, required payload fields/types
-  (`kind` in condition/repair_request/communication/note, string title/body, integer
-  recorded_at, nullable integer occurred_at, nullable string room/supersedes_id), media
-  list matching payload items (sha256/mime/byte_len), recomputed entry hash with domain
-  prefix and previous hash (genesis zeros) (`entry hash does not match payload`);
-  `chain_head` matching last entry (`manifest.json`, `chain head does not match the last
-  entry`); unique media files sorted by sha256 with conflicting duplicate lengths
-  rejected (`media/<sha>`, `conflicting media lengths`), existence/readability, byte
-  length and SHA-256 (`media file is missing or unreadable: <err>`, `media length
-  mismatch: <sha>`, `media hash mismatch: <sha>`); `evidence-pack.pdf` must exist as a
-  non-empty file (`evidence-pack.pdf`, `evidence-pack.pdf is missing` /
-  `evidence-pack.pdf is empty`). A missing or non-directory pack path is an
-  `EvidenceError::NotADirectory` error (CLI exit 2). Nothing is repaired.
+  `<location>: <reason>`. Checks in order: manifest is a regular file of at most 64 MiB
+  (symlinks/non-regular or oversized files fail as unreadable/too large), readable and
+  canonical/valid (failure location `manifest.json`); per entry sequence contiguity
+  (`entry <seq>`, reason `sequence gap: expected entry <expected>, found <found>`),
+  previous-hash linkage (`previous entry hash does not match`), canonical payload,
+  payload `entry_id` matching manifest id, shared payload schema/shape validation
+  (`unsupported entry schema` / `payload is malformed`), media list matching payload
+  items (sha256/mime/byte_len), recomputed entry hash with domain prefix and previous
+  hash (genesis zeros) (`entry hash does not match payload`); `chain_head` matching last
+  entry (`manifest.json`, `chain head does not match the last entry`); unique media
+  files sorted by sha256 with conflicting duplicate lengths rejected (`media/<sha>`,
+  `conflicting media lengths`), regular file existence/readability, metadata byte
+  length and streamed SHA-256 (`media file is missing or unreadable: <err>`,
+  `media length mismatch: <sha>`, `media hash mismatch: <sha>`); `evidence-pack.pdf`
+  checks described above (`evidence-pack.pdf is missing` / `is not a regular file` /
+  `is empty` / header/EOF/metadata/manifest consistency failures). A missing or
+  non-directory pack path is an `EvidenceError::NotADirectory` error (CLI exit 2).
+  Nothing is repaired.
 
 ## CLI
 
@@ -390,12 +424,15 @@ Vite + TypeScript in `apps/app/src`.
   re-verify, close vault, an **Export date** input (`type="date"`, defaulting to the
   local `YYYY-MM-DD` via `localDateString`) and an **Export full evidence pack** button;
   both export controls are disabled while busy or read-only, with a hint describing the
-  written layout. Export calls `dialogs.pickExportDirectory()` (directory picker) and
+  written layout and noting that original photo files are copied unchanged and may
+  contain embedded EXIF/GPS metadata. Export calls
+  `dialogs.pickExportDirectory()` (directory picker) and
   `api.exportEvidencePack(exportDate, parentDir)`; cancelling the picker is a no-op with
   no backend call and leaves any prior notice untouched. Success shows a status notice
   with the pack path, entry/media counts and manifest SHA-256. Failure shows an error
   alert and refreshes `verifyVault()` (so tamper discovered at export switches the UI to
-  read-only); successful mutations/re-verify clear the export notice. The M2 placeholder
+  read-only). Export notices are cleared when opening/creating a vault, switching tabs,
+  attempting any mutation or re-verify (including failures/errors). The M2 placeholder
   text was removed in M3.
 - Timeline filters (room id, kind, case-insensitive text over title/body/room snapshot)
   and search results are local; search uses core FTS5 with sanitized terms and works in
@@ -431,9 +468,13 @@ Vite + TypeScript in `apps/app/src`.
   vectors, deterministic PDF wording/metadata/ID/xref/pagination/Unicode/placeholder
   behavior, image embedding, pack layout/summary, empty vault, reproducibility (manifest
   and PDF byte-identical across exports, date-dependent changes), verification refusal
-  on a tampered vault, existing-target refusal/no overwrite, bad inputs, duplicate media,
-  manifest/payload/media/PDF tamper cases and missing paths. The PDF writer uses
-  `image::RgbImage` test fixtures and `flate2` deterministic compression.
+  on a tampered vault and on rehashed malformed/unsupported-schema payloads, existing
+  target refusal (non-empty and empty) without overwrite, staging cleanup/no leftover
+  directories, bad inputs, duplicate media, manifest/payload/media/PDF tamper cases
+  (including replaced/truncated/date-edited/cover-edited PDF), symlinked manifest/media/
+  PDF, oversized manifest rejection, missing paths and build_manifest validation. The
+  PDF writer uses `image::RgbImage` test fixtures and `flate2` deterministic
+  compression.
 - App Rust tests (`apps/app/src-tauri/src/session.rs`, `views.rs`, `media.rs` and
   `tests/acceptance.rs`) cover the session gate, tamper-while-open, malformed payload,
   media import/EXIF/bytes-untouched, payload-derived views, read-only search/media,
@@ -447,11 +488,13 @@ Vite + TypeScript in `apps/app/src`.
   prefill/timezone wording/duplicate-picker guards, timezone/DST timestamp helpers,
   rooms/search panels (search-race guard), reminders, deployment notifications, App
   tab wiring including read-only states, export date/directory flow, cancel no-op,
-  error refresh to read-only, re-verify notice clearing, `localDateString` and
+  error refresh to read-only, re-verify notice clearing (success, failed snapshot and
+  error), tab-switch notice clearing, EXIF/GPS metadata hint, `localDateString` and
   `pickExportDirectory`.
 - CLI integration tests invoke the built binary for `verify-vault` and `verify-pack`:
-  `verify-pack` clean output/exit 0, tampered media/manifest/PDF output and exit 1,
-  missing/non-directory paths exit 2 with stderr; `verify-vault` clean/tamper/missing.
+  `verify-pack` clean output/exit 0, tampered media/manifest/PDF (including missing
+  manifest) output and exit 1, missing/non-directory paths exit 2 with stderr;
+  `verify-vault` clean/tamper/missing.
 - `just check`: `cargo fmt --check`, `scripts/check-offline.sh`, web `check`/`test`/`build`,
   `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` and
   `scripts/check-docs.sh`.

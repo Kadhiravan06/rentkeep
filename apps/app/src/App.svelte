@@ -42,6 +42,7 @@
   async function openPath(path: string): Promise<void> {
     busy = true;
     error = null;
+    notice = null;
     try {
       snapshot = await api.openVault(path);
       localStorage.setItem(LAST_VAULT_KEY, path);
@@ -80,6 +81,7 @@
     }
     busy = true;
     error = null;
+    notice = null;
     try {
       const path = await dialogs.pickVaultToCreate();
       if (!path) {
@@ -102,9 +104,9 @@
   ): Promise<boolean> {
     busy = true;
     error = null;
+    notice = null;
     try {
       snapshot = await action();
-      notice = null;
       syncSelection();
       return true;
     } catch (err) {
@@ -125,6 +127,11 @@
 
   async function handleRecheck(): Promise<void> {
     await applyMutation(() => api.verifyVault());
+  }
+
+  function selectTab(tab: Tab): void {
+    activeTab = tab;
+    notice = null;
   }
 
   async function handleClose(): Promise<void> {
@@ -350,7 +357,8 @@
         </div>
         <p class="export-hint">
           Writes evidence-pack-YYYY-MM-DD/ (evidence-pack.pdf, manifest.json and original
-          media) into a folder you choose.
+          media) into a folder you choose. Original photo files are copied unchanged and
+          may contain embedded EXIF/GPS metadata.
         </p>
       </div>
     </header>
@@ -373,7 +381,7 @@
           type="button"
           class={activeTab === tab.id ? 'active' : ''}
           aria-pressed={activeTab === tab.id}
-          onclick={() => (activeTab = tab.id)}
+          onclick={() => selectTab(tab.id)}
         >
           {tab.label}
         </button>

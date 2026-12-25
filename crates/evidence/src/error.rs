@@ -23,6 +23,8 @@ pub enum EvidenceError {
     NotADirectory(String),
     #[error("pdf error: {0}")]
     Pdf(String),
+    #[error("written pack failed verification: {0}")]
+    PackSelfCheck(String),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
 }

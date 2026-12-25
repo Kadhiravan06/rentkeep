@@ -1,12 +1,85 @@
 //! Entry payload construction and hash-chain primitives.
 
 use crate::canonical::canonical_json;
-use crate::model::{MediaRef, NewEntry, VaultError};
+use crate::model::{EntryKind, MediaRef, NewEntry, VaultError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub const GENESIS_PREV_HASH: [u8; 32] = [0u8; 32];
 pub const HASH_DOMAIN: &[u8] = b"tenant-evidence/entry/v1\n";
+pub const ENTRY_SCHEMA: &str = "tenant-evidence/entry/v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadShapeError {
+    UnsupportedSchema,
+    Malformed,
+}
+
+fn is_lower_hex_32(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Validate the v1 entry payload schema and shape shared by vault and pack verification.
+pub fn validate_payload_shape(payload: &Value) -> Result<(), PayloadShapeError> {
+    let Some(map) = payload.as_object() else {
+        return Err(PayloadShapeError::Malformed);
+    };
+    if map.get("schema").and_then(Value::as_str) != Some(ENTRY_SCHEMA) {
+        return Err(PayloadShapeError::UnsupportedSchema);
+    }
+    if map.get("entry_id").and_then(Value::as_str).is_none() {
+        return Err(PayloadShapeError::Malformed);
+    }
+    match map.get("kind").and_then(Value::as_str) {
+        Some(kind) if EntryKind::parse(kind).is_some() => {}
+        _ => return Err(PayloadShapeError::Malformed),
+    }
+    for key in ["title", "body"] {
+        if map.get(key).and_then(Value::as_str).is_none() {
+            return Err(PayloadShapeError::Malformed);
+        }
+    }
+    if map.get("recorded_at").and_then(Value::as_i64).is_none() {
+        return Err(PayloadShapeError::Malformed);
+    }
+    let occurred_ok = match map.get("occurred_at") {
+        Some(Value::Null) => true,
+        Some(value) => value.as_i64().is_some(),
+        None => false,
+    };
+    if !occurred_ok {
+        return Err(PayloadShapeError::Malformed);
+    }
+    for key in ["room", "supersedes_id"] {
+        if !matches!(map.get(key), Some(Value::Null | Value::String(_))) {
+            return Err(PayloadShapeError::Malformed);
+        }
+    }
+    let Some(media) = map.get("media").and_then(Value::as_array) else {
+        return Err(PayloadShapeError::Malformed);
+    };
+    for item in media {
+        let Some(item) = item.as_object() else {
+            return Err(PayloadShapeError::Malformed);
+        };
+        let Some(sha) = item.get("sha256").and_then(Value::as_str) else {
+            return Err(PayloadShapeError::Malformed);
+        };
+        if !is_lower_hex_32(sha) {
+            return Err(PayloadShapeError::Malformed);
+        }
+        let Some(mime) = item.get("mime").and_then(Value::as_str) else {
+            return Err(PayloadShapeError::Malformed);
+        };
+        if mime.trim().is_empty() {
+            return Err(PayloadShapeError::Malformed);
+        }
+        if item.get("byte_len").and_then(Value::as_u64).is_none() {
+            return Err(PayloadShapeError::Malformed);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedEntry {
@@ -103,7 +176,7 @@ pub fn prepare_entry(
         "occurred_at": new.occurred_at,
         "recorded_at": new.recorded_at,
         "room": room_name,
-        "schema": "tenant-evidence/entry/v1",
+        "schema": ENTRY_SCHEMA,
         "supersedes_id": new.supersedes_id,
         "title": new.title,
     });

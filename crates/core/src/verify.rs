@@ -1,7 +1,9 @@
 //! Vault verification: chain, canonical payloads, columns and media.
 
 use crate::canonical::canonical_json;
-use crate::chain::{entry_hash, from_hex_32, GENESIS_PREV_HASH};
+use crate::chain::{
+    entry_hash, from_hex_32, validate_payload_shape, PayloadShapeError, GENESIS_PREV_HASH,
+};
 use crate::model::{ChainError, VaultError, VerificationReport, VerifyFailure};
 use crate::store::Vault;
 use rusqlite::types::ValueRef;
@@ -172,6 +174,27 @@ impl Vault {
                     row.seq,
                     VerifyFailure::PayloadNotCanonical,
                 ));
+            }
+            match validate_payload_shape(&payload) {
+                Ok(()) => {}
+                Err(PayloadShapeError::UnsupportedSchema) => {
+                    return Ok(fail(
+                        entries_checked,
+                        media_checked,
+                        expected_prev,
+                        row.seq,
+                        VerifyFailure::UnsupportedSchema,
+                    ));
+                }
+                Err(PayloadShapeError::Malformed) => {
+                    return Ok(fail(
+                        entries_checked,
+                        media_checked,
+                        expected_prev,
+                        row.seq,
+                        VerifyFailure::MalformedPayload,
+                    ));
+                }
             }
 
             let mismatch = |field: &'static str| {
@@ -386,6 +409,8 @@ impl std::fmt::Display for VerifyFailure {
             VerifyFailure::PayloadNotCanonical => {
                 write!(f, "payload is not canonical JSON")
             }
+            VerifyFailure::UnsupportedSchema => write!(f, "unsupported entry schema"),
+            VerifyFailure::MalformedPayload => write!(f, "payload is malformed"),
             VerifyFailure::HashMismatch => write!(f, "entry hash does not match payload"),
             VerifyFailure::ColumnMismatch { field } => {
                 write!(f, "stored column '{field}' does not match payload")
@@ -455,6 +480,28 @@ mod tests {
 
     fn verify_path(path: &Path) -> VerificationReport {
         Vault::open(path).unwrap().verify().unwrap()
+    }
+
+    fn rehash_single_entry_payload(path: &Path, mutate: impl FnOnce(&mut Value)) {
+        let v = Vault::open(path).unwrap();
+        let entry = v.entries().unwrap().remove(0);
+        drop(v);
+        let mut payload = entry.payload.clone();
+        mutate(&mut payload);
+        let bytes = crate::canonical::canonical_json(&payload).unwrap();
+        let hash = crate::chain::entry_hash(&entry.prev_hash, &bytes);
+        let payload_json = String::from_utf8(bytes).unwrap();
+        let conn = Connection::open(path).unwrap();
+        conn.execute(
+            "UPDATE entries SET payload_json=?1, entry_hash=?2 WHERE seq=1",
+            rusqlite::params![payload_json, &hash[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE meta SET value=?1 WHERE key='chain_head'",
+            rusqlite::params![crate::chain::to_hex(&hash)],
+        )
+        .unwrap();
     }
 
     fn tamper(path: &Path, sql: &str) {
@@ -884,6 +931,84 @@ mod tests {
                     sha256: JPEG_SHA.to_string()
                 }
             })
+        );
+    }
+
+    #[test]
+    fn rejects_structurally_malformed_payloads_even_when_rehashed() {
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["schema"] = serde_json::json!("tenant-evidence/entry/v2");
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        let reason = report.first_failure.unwrap().reason;
+        assert_eq!(reason.to_string(), "unsupported entry schema");
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["kind"] = serde_json::json!("bogus_kind");
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
+        );
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["room"] = serde_json::json!(123);
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
+        );
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["supersedes_id"] = serde_json::json!(5);
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
+        );
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload.as_object_mut().unwrap().remove("media");
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
+        );
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["media"] = serde_json::json!("not an array");
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
+        );
+
+        let (_dir, path) = setup_with_entries(1);
+        rehash_single_entry_payload(&path, |payload| {
+            payload["media"][0]["sha256"] = serde_json::json!("AB".repeat(32));
+        });
+        let report = verify_path(&path);
+        assert!(!report.ok);
+        assert_eq!(
+            report.first_failure.unwrap().reason.to_string(),
+            "payload is malformed"
         );
     }
 }

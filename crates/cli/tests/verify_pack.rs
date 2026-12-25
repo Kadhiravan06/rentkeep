@@ -103,6 +103,23 @@ fn verify_pack_cli_reports_tamper() {
     assert!(stdout.contains("FAIL at entry 1:"), "stdout: {stdout}");
     assert!(out.stderr.is_empty());
 
+    // Missing manifest.
+    let (_vault_dir, _export_dir, pack, _summary) = make_pack();
+    fs::remove_file(pack.join("manifest.json")).unwrap();
+    let out = Command::new(BIN)
+        .arg("verify-pack")
+        .arg(&pack)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("FAIL at manifest.json:")
+            && stdout.contains("manifest.json is missing or unreadable"),
+        "stdout: {stdout}"
+    );
+    assert!(out.stderr.is_empty());
+
     // Missing PDF.
     let (_vault_dir, _export_dir, pack, _summary) = make_pack();
     fs::remove_file(pack.join("evidence-pack.pdf")).unwrap();

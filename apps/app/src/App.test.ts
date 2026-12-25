@@ -547,4 +547,108 @@ describe('App reminders wiring', () => {
     expect(await screen.findByText('Pay rent')).toBeTruthy();
     expect(await screen.findByRole('button', { name: 'Edit' })).toBeTruthy();
   });
+
+  it('clears export notice when switching tabs', async () => {
+    const path = '/tmp/export-tab.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path } }));
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    vi.mocked(api.exportEvidencePack).mockResolvedValue({
+      path: '/tmp/exports/evidence-pack-2026-12-25',
+      exportDate: '2026-12-25',
+      entryCount: 0,
+      mediaCount: 0,
+      chainHead: '0'.repeat(64),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await screen.findByText(/Exported evidence pack/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Rooms' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
+    });
+  });
+
+  it('clears export notice when re-verification fails', async () => {
+    const path = '/tmp/export-reverify-fail.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    const snapshot = makeSnapshot({ info: { path } });
+    openVault.mockResolvedValue(snapshot);
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    vi.mocked(api.exportEvidencePack).mockResolvedValue({
+      path: '/tmp/exports/evidence-pack-2026-12-25',
+      exportDate: '2026-12-25',
+      entryCount: 0,
+      mediaCount: 0,
+      chainHead: '0'.repeat(64),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    vi.mocked(api.verifyVault).mockResolvedValue(
+      makeSnapshot({
+        info: {
+          path,
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+      }),
+    );
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await screen.findByText(/Exported evidence pack/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }));
+    await waitFor(() => {
+      expect(api.verifyVault).toHaveBeenCalled();
+      expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
+      expect(screen.getByText(/Verification failed at entry 1/)).toBeTruthy();
+    });
+  });
+
+  it('notes that exported original photos keep embedded metadata', async () => {
+    const path = '/tmp/export-hint.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path } }));
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    expect(screen.getByText(/embedded EXIF\/GPS metadata/i)).toBeTruthy();
+  });
+
+  it('clears export notice when re-verification errors', async () => {
+    const path = '/tmp/export-reverify-error.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(makeSnapshot({ info: { path } }));
+    vi.mocked(dialogs.pickExportDirectory).mockResolvedValue('/tmp/exports');
+    vi.mocked(api.exportEvidencePack).mockResolvedValue({
+      path: '/tmp/exports/evidence-pack-2026-12-25',
+      exportDate: '2026-12-25',
+      entryCount: 0,
+      mediaCount: 0,
+      chainHead: '0'.repeat(64),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    vi.mocked(api.verifyVault).mockRejectedValue(new Error('vault verification unavailable'));
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await screen.findByText(/Exported evidence pack/);
+    await fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
+      expect(screen.getByText(/vault verification unavailable/)).toBeTruthy();
+    });
+  });
 });

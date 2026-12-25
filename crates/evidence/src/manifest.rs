@@ -4,7 +4,10 @@ use crate::error::EvidenceError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tenant_evidence_core::{canonical_json, from_hex_32, to_hex, Vault, GENESIS_PREV_HASH};
+use tenant_evidence_core::{
+    canonical_json, from_hex_32, to_hex, validate_payload_shape, PayloadShapeError, Vault,
+    GENESIS_PREV_HASH,
+};
 
 pub const PACK_FORMAT: &str = "tenant-evidence-pack/v1";
 pub const MANIFEST_FILE: &str = "manifest.json";
@@ -90,6 +93,13 @@ pub fn build_manifest(vault: &Vault, export_date: &str) -> Result<PackManifest, 
     let vault_entries = vault.entries()?;
     let mut entries = Vec::with_capacity(vault_entries.len());
     for entry in &vault_entries {
+        validate_payload_shape(&entry.payload).map_err(|shape| {
+            let reason = match shape {
+                PayloadShapeError::UnsupportedSchema => "has an unsupported schema",
+                PayloadShapeError::Malformed => "is malformed",
+            };
+            EvidenceError::InvalidManifest(format!("entry {} payload {reason}", entry.seq))
+        })?;
         let payload_media = entry
             .payload
             .get("media")

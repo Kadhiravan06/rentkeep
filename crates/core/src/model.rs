@@ -99,6 +99,8 @@ pub enum VerifyFailure {
     SeqGap { expected: i64, found: i64 },
     PrevHashMismatch,
     PayloadNotCanonical,
+    UnsupportedSchema,
+    MalformedPayload,
     HashMismatch,
     ColumnMismatch { field: &'static str },
     MalformedColumn { field: &'static str },

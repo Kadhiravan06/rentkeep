@@ -14,7 +14,8 @@ Wording reminder: call the result a **tamper-evident evidence record**. Never cl
   in `docs/manual-test-m2.md`.
 - Frontend dependencies installed (`npm ci --prefix apps/app` or
   `npm --prefix apps/app install`).
-- A test photo or two (JPEG, PNG or WebP).
+- A test photo or two (JPEG, PNG or WebP). Note that exported original photo files are
+  copied unchanged, so any embedded EXIF/GPS metadata in them is included in the pack.
 - Optional CLI build to run verification directly:
 
 ```bash
@@ -35,7 +36,8 @@ tenant-evidence-cli --bin tenant-evidence --` works too.
 2. **Export from the app**
    - In the vault header, check the new **Export date** date input and the hint
      *Writes evidence-pack-YYYY-MM-DD/ (evidence-pack.pdf, manifest.json and original
-     media) into a folder you choose.* The input defaults to today's local date.
+     media) into a folder you choose. Original photo files are copied unchanged and may
+     contain embedded EXIF/GPS metadata.* The input defaults to today's local date.
    - Pick an export date (for example `2026-12-25`), click **Export full evidence pack**
      and choose a parent folder in the directory dialog.
    - Expected: a notice appears with `Exported evidence pack to
@@ -82,10 +84,23 @@ tenant-evidence-cli --bin tenant-evidence --` works too.
        unreadable: ...`.
      - Edit `manifest.json` (for example replace a title string with a different title
        without updating hashes): `FAIL at entry 1: entry hash does not match payload`.
+     - Delete `manifest.json`: `FAIL at manifest.json: manifest.json is missing or
+       unreadable: ...`.
      - Delete `evidence-pack.pdf`: `FAIL at evidence-pack.pdf: evidence-pack.pdf is
        missing`.
      - Make `evidence-pack.pdf` empty: `FAIL at evidence-pack.pdf: evidence-pack.pdf is
        empty`.
+     - Replace `evidence-pack.pdf` with plain text: `FAIL at evidence-pack.pdf:
+       evidence-pack.pdf does not start with a PDF header`.
+     - Truncate the end of `evidence-pack.pdf`: `FAIL at evidence-pack.pdf:
+       evidence-pack.pdf does not end with %%EOF`.
+     - Change `D:20261225000000Z` in the PDF metadata to another date: `FAIL at
+       evidence-pack.pdf: evidence-pack.pdf metadata does not match the export date`.
+     - Alter the disclaimer or manifest SHA-256 in the PDF cover text: `FAIL at
+       evidence-pack.pdf: evidence-pack.pdf does not match the manifest`.
+     - On Unix, replace `media/<sha256>` with a symlink to a copy outside the pack:
+       `FAIL at media/<sha256>: media file is missing or unreadable: not a regular file`,
+       and similarly for a symlinked `manifest.json` or `evidence-pack.pdf`.
    - Run against a path that does not exist or is a regular file: exit code `2`, stdout
      empty, stderr starts with `error:`.
 
@@ -125,7 +140,10 @@ tenant-evidence-cli --bin tenant-evidence --` works too.
    - Choose a parent folder that already contains an `evidence-pack-<date>/` directory
      with a marker file: export shows an error alert (`export directory already exists`);
      the marker file is untouched.
-   - After a successful export, click **Re-verify**: the export notice is cleared.
+   - After a successful export, click **Re-verify**: the export notice is cleared (also
+     when re-verification reports a failure or errors).
+   - After a successful export, switch to another tab (for example **Rooms**): the
+     export notice is cleared.
    - Clear the date input and click export: nothing happens (no dialog, no backend call).
 
 7. **Empty vault**
