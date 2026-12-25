@@ -7,9 +7,10 @@ no telemetry.
 
 > "Tamper-evident evidence record" — never "court-admissible". No legal advice.
 
-Status: M0–M2 complete (core library, CLI verification, Linux desktop app with vault,
-rooms, timeline, entries/photos, search, reminders and read-only verification gate).
-M3 evidence pack export is next; see `docs/status.md`.
+Status: M0–M3 complete (core library, CLI verification, Linux desktop app with vault,
+rooms, timeline, entries/photos, search, reminders and read-only verification gate, plus
+full-vault evidence-pack export with canonical manifest, deterministic PDF and standalone
+`verify-pack` verification). M4 is next; see `docs/status.md`.
 
 ## For agents and contributors
 
@@ -47,6 +48,14 @@ cargo test --workspace
 ./scripts/check-docs.sh
 ```
 
-The desktop manual smoke/tamper script is `docs/manual-test-m2.md`. Evidence pack
-export is not implemented yet (M3); in M2 the export button is disabled whenever
+Manual walkthroughs: `docs/manual-test-m2.md` (desktop vault/timeline/tamper) and
+`docs/manual-test-m3.md` (evidence-pack export, PDF, `verify-pack`, reproducibility and
+read-only export gate). The export button and date input are disabled whenever
 verification fails.
+
+Verify a pack offline:
+
+```bash
+cargo build -p tenant-evidence-cli
+./target/debug/tenant-evidence verify-pack path/to/evidence-pack-YYYY-MM-DD
+```

@@ -2,8 +2,8 @@
 
 Date: 2026-12-24
 Scope: local-first desktop app (vault create/open, rooms, timeline, entries, photos,
-search, reminders and read-only verification gate). Evidence pack export is an M3
-feature; in M2 the export button is a visible placeholder gated by verification.
+search, reminders and read-only verification gate). Evidence pack export was a visible
+placeholder in M2 and is now implemented in M3; see `docs/manual-test-m3.md`.
 
 Wording reminder: call the vault a **tamper-evident evidence record**. Never claim it is
 "court-admissible". The app gives no legal advice.
@@ -180,5 +180,6 @@ attempted external origin is also blocked by the Tauri CSP.
 
 11. **Wording check**
     - Welcome gate and header say this is a local tamper-evident evidence record and *not
-      legal advice*. No screen claims evidence is "court-admissible". Evidence pack export
-      is visibly marked as coming in M3, not faked.
+      legal advice*. No screen claims evidence is "court-admissible". The M2 placeholder
+      for evidence pack export has been replaced by the real export in M3; follow
+      `docs/manual-test-m3.md` for the export walkthrough.

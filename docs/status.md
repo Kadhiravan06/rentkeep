@@ -4,24 +4,20 @@ Last updated: 2026-12-25
 
 ## Current
 
-- Milestone: M3 — Evidence pack (in progress)
-- Task: Task 7 — Documentation, manual test and final M3 verification (next)
+- Milestone: M3 — Evidence pack (implementation complete; whole-branch review + local merge pending)
+- Task: Task 7 complete — next: fresh-context whole-branch review, fix findings, merge `m3-evidence-pack` locally to `main`
 - Plan file: `docs/plans/2026-12-25-m3-evidence-pack.md` (7 tasks; branch
   `m3-evidence-pack`); previous M2 plan complete and merged locally at `c257a12`
 - Last commit: see `git log -1`
-- Last verification: Task 6 — frontend 88 tests across 14 files pass; svelte-check 0 errors/warnings; Vite build succeeds. Prior: M2 whole-branch review fix pass — `cargo fmt --all -- --check`
-  clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check`
-  (0 errors/warnings); `npm --prefix apps/app run test` (81 tests pass across 13 files);
-  `npm --prefix apps/app run build` (succeeds); `cargo clippy --workspace --all-targets
-  -- -D warnings` clean; `cargo test --workspace` (28 app unit + 1 acceptance + 54 core
-  unit + 3 CLI tests pass); `cargo build -p tenant-evidence-app` succeeds;
-  `./scripts/check-docs.sh` → `docs ok`. Prior M2 Task 10 full gate also passed.
+- Last verification: Task 7 full direct-equivalent gate — `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`; `npm --prefix apps/app run check` 0 errors/warnings; `npm --prefix apps/app run test` 88 passed across 14 files; `npm --prefix apps/app run build` succeeded; `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` → app 31 unit + 1 acceptance, CLI 3 verify_vault + 3 verify_pack, core 54, evidence 18; `./scripts/check-docs.sh` → `docs ok`; `cargo build -p tenant-evidence-app` succeeded. Real vault export via `write_pack` verified with `./target/debug/tenant-evidence verify-pack` → `OK: 2 entries, 1 media checked, chain head e9793fa2..., manifest 712871e5...` exit 0; tampered media copy → `FAIL at media/...: media hash mismatch: ...` exit 1; missing dir → `error: not a directory: ...` exit 2; PDF grep confirmed required wording present and "court-admissible" absent.
 
 ## Next action
 
-Execute `docs/plans/2026-12-25-m3-evidence-pack.md` task by task on branch
-`m3-evidence-pack` (M3 evidence pack manifest, deterministic PDF, pack writer/verifier,
-`verify-pack` CLI, app export command/date-picker UI, docs/final gate).
+Run a fresh-context whole-branch review of `m3-evidence-pack` against
+`docs/plans/2026-12-25-m3-evidence-pack.md` (determinism, tamper verification, export
+gate/path safety, wording guardrails, Unicode/media edge cases, test gaps), fix
+High/Medium and inexpensive valid Lows test-first, rerun the full gate, then merge the
+branch locally to `main` (ask before any push/remote) and write the M4 Android plan.
 Note: M2 is merged locally on `main` and the feature branch was deleted; nothing is
 pushed and no remote exists, so ask before any push/remote. `just` is not installed locally, so run the justfile commands
 directly (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy
@@ -35,6 +31,7 @@ None.
 
 ## Completed
 
+- 2026-12-25: M3 Task 7 — `docs/manual-test-m3.md` walkthrough (export, PDF, CLI `verify-pack`, tamper cases, reproducibility, read-only gate, cancel/error, empty vault, wording); updated `docs/architecture.md` (evidence format/manifest/PDF determinism/verify_pack/CLI/app UI/dependencies/testing), `docs/manual-test-m2.md` placeholder note, `docs/plan.md` M3 complete, `README.md` status + verify-pack usage, `scripts/check-docs.sh` required list. Full direct-equivalent gate green; real exported vault verified/tampered/missing-path via CLI binary; 18 evidence + 54 core + 6 CLI + 32 app tests + 88 frontend tests pass.
 - 2026-12-25: M3 Task 6 — frontend export UI: `ExportSummary` type, `api.exportEvidencePack`, `dialogs.pickExportDirectory`, `time.localDateString`; App export date input/directory picker/notice/error refresh/re-verify notice clearing, read-only/busy disabling, export hint, removed M2 placeholder. 88 frontend tests (14 files) pass; svelte-check 0 errors/warnings; build succeeds.
 - 2026-12-25: M3 Task 5 — app backend export: `AppError::Export`, `ExportSummaryView`, `Session::export_evidence_pack` gated by `ensure_export_allowed`, Tauri `export_evidence_pack(exportDate, parentDir)` command registered, session/acceptance tests including real-vault reproducible export + CLI-verifiable pack + read-only refusal with no folder created. 31 app unit + 1 acceptance tests pass; workspace clippy clean.
 - 2026-12-25: M3 Task 4 — CLI `verify-pack <pack-dir>` prints `OK: ...` (exit 0), `FAIL at <location>: <reason>` (exit 1), or `error: ...` on stderr (exit 2); CLI depends on evidence crate and has integration tests for clean/tampered/missing paths. 6 CLI tests pass; clippy clean.

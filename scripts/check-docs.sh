@@ -4,7 +4,7 @@ root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 required=(
   AGENTS.md CLAUDE.md GEMINI.md
   docs/design.md docs/prd.md docs/architecture.md docs/milestones.md
-  docs/plan.md docs/status.md docs/manual-test-m2.md
+  docs/plan.md docs/status.md docs/manual-test-m2.md docs/manual-test-m3.md
   docs/adr/0001-hash-chain-and-export-verification.md
   docs/adr/0002-single-writer-portable-vault.md
   docs/adr/0003-stack-rust-tauri-svelte.md
