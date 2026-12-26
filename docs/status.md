@@ -5,12 +5,19 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Task 1 — Android project, manifest and offline audit (in progress; waiting on
-  local Android SDK/emulator download); M4 Task 2 backend complete and committed
+- Task: M4 Task 1 complete (Android project committed with release manifest offline,
+  debug INTERNET overlay, cache-only FileProvider, ADR 0008 and offline audit); M4 Task 2
+  backend complete and committed; Tasks 3–5 implemented in the working tree and awaiting
+  task commits (Rust mobile module, Kotlin plugin, mobile UI, scheduled reminders)
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
-- Last commit: see `git log -1` (M3 merge ledger record)
-- Last verification: full direct-equivalent gate on `main` at `b279cb7` —
+- Last commit: see `git log -1`
+- Last verification (M4 task 1): `cargo fmt --all -- --check` clean;
+  `./scripts/check-offline.sh` → `offline ok`; `./scripts/check-docs.sh` → `docs ok`;
+  `cargo test --workspace` green; debug APK built at
+  `apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
+  (`tauri android build --debug --apk`, exit 0) and `TenantMobilePlugin.kt` compiled to
+  Kotlin classes. Earlier M3 gate on `main` at `b279cb7` —
   `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
   `./scripts/check-docs.sh` → `docs ok`; `npm --prefix apps/app run check` 0 errors/warnings;
   `npm --prefix apps/app run test` 92 passed across 14 files; `npm --prefix apps/app run build`
@@ -25,13 +32,17 @@ Last updated: 2026-12-25
 
 ## Next action
 
-Execute M4 plan tasks on branch `m4-android`: Task 1 generates the Android project and
-offline manifest posture, then Tasks 2–5 add the backend transfer/archive, Kotlin
-plugin, mobile UI and reminders, then Task 6 documents and runs emulator acceptance.
+Continue M4 on branch `m4-android`: commit Tasks 3 (mobile plugin/commands), 4 (mobile UI)
+and 5 (scheduled reminders) from the working tree, then Task 6 documents and runs emulator
+acceptance with a release APK. Task 1 is committed; Task 2 is committed at `cf75853`.
 Nothing is pushed and no remote exists; ask before any push/remote.
-Android toolchain setup (SDK cmdline-tools, platform 37, build-tools, NDK, Temurin JDK
-21, rustup Android targets, emulator/system image) is being installed under
-`$HOME/Android` and `$HOME/.cargo`/`$HOME/.rustup` (no PATH edits).
+Android toolchain installed locally under `$HOME/Android` (SDK cmdline-tools 24.0,
+platform 37.0, build-tools 37.0.0, NDK 29.0.14206865, emulator, system image
+`android-36;default;x86_64`, Temurin JDK 21) and `$HOME/.cargo`/`$HOME/.rustup` (rustup
+1.101.0 with Android targets; no PATH edits). Build with exported
+`CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$HOME/.rustup JAVA_HOME=$HOME/Android/jdk-21
+ANDROID_HOME=$HOME/Android/Sdk NDK_HOME=$HOME/Android/Sdk/ndk/29.0.14206865` and PATH
+prefixed by `$HOME/.cargo/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator`.
 `just` is not installed locally, so run the justfile commands directly
 (`cargo fmt --all -- --check`, `./scripts/check-offline.sh`, `cargo clippy --workspace
 --all-targets -- -D warnings`, `cargo test --workspace`, frontend
@@ -40,11 +51,18 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Blockers
 
-- M4 APK build requires Android SDK/NDK/Rust Android targets/emulator; installation is in
-  progress locally under `$HOME/Android`. No device attached; emulator/KVM is available.
+- None for building; emulator acceptance still requires booting the local x86_64 emulator
+  (KVM available, no physical device attached).
 
 ## Completed
 
+- 2026-12-25/26: M4 Task 1 — Tauri-generated Android project tracked under
+  `apps/app/src-tauri/gen/android`; release `AndroidManifest.xml` has no INTERNET/CAMERA/
+  storage permissions, debug-only overlay adds INTERNET for the Vite dev server;
+  FileProvider exposes only the cache via `<cache-path name="cache" path="." />`; ADR 0008
+  records the local Kotlin plugin, stored ZIP writer, release offline posture and toolchain
+  versions; `scripts/check-offline.sh` audits source, release manifest and app Kotlin;
+  debug APK built and Kotlin plugin compiled.
 - 2026-12-25: M4 Task 2 — deterministic stored ZIP archive writer (`archive.rs`: CRC-32,
   UTF-8 names, fixed DOS timestamp, sorted entries, symlink/special/non-UTF-8 rejection,
   atomic temp+rename, cleanup); `Session` app-private live-vault create/open, validated

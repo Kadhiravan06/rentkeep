@@ -11,4 +11,23 @@ if [[ -n "$matches" ]]; then
   echo "$matches" >&2
   exit 1
 fi
+
+# The release Android manifest must not request the INTERNET permission. A debug-only
+# overlay may add it for the local Vite dev server.
+manifest="$root/apps/app/src-tauri/gen/android/app/src/main/AndroidManifest.xml"
+if [[ -f "$manifest" ]] && grep -q 'android.permission.INTERNET' "$manifest"; then
+  echo "offline check failed: release AndroidManifest.xml requests INTERNET" >&2
+  exit 1
+fi
+
+# Skip `generated/`, which Tauri's build writes from upstream templates and ignores in git.
+kotlin_dir="$root/apps/app/src-tauri/gen/android/app/src/main/java"
+if [[ -d "$kotlin_dir" ]]; then
+  kotlin_matches="$(grep -RInE --exclude-dir=generated "$pattern|HttpURLConnection|okhttp|OkHttp" "$kotlin_dir" || true)"
+  if [[ -n "$kotlin_matches" ]]; then
+    echo "offline check failed: network access patterns found in Android Kotlin sources:" >&2
+    echo "$kotlin_matches" >&2
+    exit 1
+  fi
+fi
 echo "offline ok"

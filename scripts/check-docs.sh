@@ -12,6 +12,7 @@ required=(
   docs/adr/0005-github-via-gh-cli.md
   docs/adr/0006-m2-desktop-dependencies.md
   docs/adr/0007-m3-evidence-dependencies.md
+  docs/adr/0008-m4-android-tooling.md
 )
 missing=0
 for f in "${required[@]}"; do
