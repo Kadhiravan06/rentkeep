@@ -1,6 +1,7 @@
 import type {
   EntryView,
   MediaView,
+  PlatformInfo,
   ReminderView,
   RoomView,
   VaultInfo,
@@ -97,5 +98,17 @@ export function makeSnapshot(
     entriesError: null,
     reminders: [],
     ...rest,
+  };
+}
+
+export function makePlatformInfo(
+  overrides: Partial<PlatformInfo> = {},
+): PlatformInfo {
+  return {
+    platform: 'desktop',
+    mobile: false,
+    liveVaultPath: null,
+    liveVaultExists: false,
+    ...overrides,
   };
 }

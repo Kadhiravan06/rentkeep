@@ -99,3 +99,28 @@ export interface ExportSummary {
   chainHead: string;
   manifestSha256: string;
 }
+
+export interface PlatformInfo {
+  platform: string;
+  mobile: boolean;
+  liveVaultPath: string | null;
+  liveVaultExists: boolean;
+}
+
+export interface VaultCopy {
+  path: string;
+  filename: string;
+  byteLen: number;
+}
+
+export interface ShareExportSummary {
+  archivePath: string;
+  archiveFilename: string;
+  exportDate: string;
+  entryCount: number;
+  mediaCount: number;
+  chainHead: string;
+  manifestSha256: string;
+}
+
+export type MobileMediaSource = 'camera' | 'gallery';

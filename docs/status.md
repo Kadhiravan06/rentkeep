@@ -5,9 +5,9 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Tasks 1–3 complete and committed (Android project/offline posture, transfer/
-  archive backend, Kotlin plugin + mobile commands); Tasks 4–5 implemented in the working
-  tree and awaiting task commits (mobile UI, scheduled reminders)
+- Task: M4 Tasks 1–4 complete and committed (Android project/offline posture, transfer/
+  archive backend, Kotlin plugin + mobile commands, mobile vault/capture/share UI);
+  Task 5 scheduled reminders implemented in the working tree and awaiting its commit
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
 - Last commit: see `git log -1`
@@ -55,6 +55,14 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-26: M4 Task 4 — mobile frontend: TS `PlatformInfo`/`VaultCopy`/
+  `ShareExportSummary` types and API wrappers; `platformInfo` startup check, mobile gate
+  (create/open live vault, import with replace confirmation and one-writer guidance),
+  mobile header actions (export vault copy, import vault copy, evidence-pack ZIP export
+  via share sheet, hints), mobile `Take photo`/`Add photos` buttons in `AddEntryForm`
+  feeding the existing inspect/EXIF flow, and responsive ≤700px CSS. `svelte-check` 0
+  errors/warnings, 108 frontend tests across 14 files pass, Vite build succeeds; desktop
+  flows unchanged.
 - 2026-12-26: M4 Task 3 — local Kotlin `TenantMobilePlugin.kt` (camera capture via
   `ACTION_IMAGE_CAPTURE` into `cacheDir/incoming/<ts>/`, multi-photo `ACTION_GET_CONTENT`
   picker ≤20/≤25 MiB each, SAF `ACTION_OPEN_DOCUMENT` vault picker ≤2 GiB, cache-only

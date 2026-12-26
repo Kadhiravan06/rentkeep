@@ -12,8 +12,9 @@
   import SearchPanel from './components/SearchPanel.svelte';
   import RemindersPanel from './components/RemindersPanel.svelte';
   import { dispatchDueReminders, NOTIFY_INTERVAL_MS } from './lib/notifications';
+  import { initialPlatformInfo } from './lib/platform';
   import { localDateString } from './lib/time';
-  import type { EntryView, NewEntryInput, VaultSnapshot } from './lib/types';
+  import type { EntryView, NewEntryInput, PlatformInfo, VaultSnapshot } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
 
@@ -25,10 +26,17 @@
   let selectedEntry = $state<EntryView | null>(null);
   let addingEntry = $state(false);
   let exportDate = $state(localDateString());
+  let platform = $state<PlatformInfo>(initialPlatformInfo());
   const notifiedIds = new Set<string>();
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+  }
+
+  function resetVaultView(): void {
+    activeTab = 'timeline';
+    selectedEntry = null;
+    addingEntry = false;
   }
 
   function syncSelection(): void {
@@ -99,6 +107,88 @@
     }
   }
 
+  async function handleMobileOpen(): Promise<void> {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      snapshot = await api.openLiveVault();
+      platform = { ...platform, liveVaultExists: true };
+      resetVaultView();
+    } catch (err) {
+      error = messageOf(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleMobileCreate(): Promise<void> {
+    if (busy) {
+      return;
+    }
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      snapshot = await api.createLiveVault();
+      platform = { ...platform, liveVaultExists: true };
+      resetVaultView();
+    } catch (err) {
+      error = messageOf(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function refreshAfterFailure(): Promise<void> {
+    if (!snapshot) {
+      return;
+    }
+    try {
+      snapshot = await api.verifyVault();
+      syncSelection();
+    } catch {
+      // keep the previous snapshot; the original error is already shown
+    }
+  }
+
+  async function handleMobileImport(): Promise<void> {
+    if (busy) {
+      return;
+    }
+    const existingLiveVault = snapshot !== null || platform.liveVaultExists;
+    if (existingLiveVault) {
+      const confirmed = window.confirm(
+        'Importing a vault file replaces the current live vault on this device. The current live vault and its entries will be replaced and cannot be recovered. Continue?',
+      );
+      if (!confirmed) {
+        return;
+      }
+    }
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      const imported = await api.importLiveVault();
+      if (!imported) {
+        return;
+      }
+      snapshot = imported;
+      platform = { ...platform, liveVaultExists: true };
+      resetVaultView();
+      notice =
+        'Imported vault copy into the app-private live vault. Edit it on one device at a time; copies are never merged.';
+    } catch (err) {
+      error = messageOf(err);
+      await refreshAfterFailure();
+    } finally {
+      busy = false;
+    }
+  }
+
   async function applyMutation(
     action: () => Promise<VaultSnapshot>,
   ): Promise<boolean> {
@@ -141,10 +231,12 @@
     try {
       await api.closeVault();
       snapshot = null;
-      localStorage.removeItem(LAST_VAULT_KEY);
-      activeTab = 'timeline';
-      selectedEntry = null;
-      addingEntry = false;
+      if (platform.mobile) {
+        platform = { ...platform, liveVaultExists: true };
+      } else {
+        localStorage.removeItem(LAST_VAULT_KEY);
+      }
+      resetVaultView();
     } catch (err) {
       error = messageOf(err);
     } finally {
@@ -159,23 +251,46 @@
     busy = true;
     error = null;
     try {
-      const parentDir = await dialogs.pickExportDirectory();
-      if (!parentDir) {
-        return;
+      if (platform.mobile) {
+        notice = null;
+        const result = await api.exportEvidencePackShare(exportDate);
+        await api.shareFile(
+          result.archivePath,
+          'application/zip',
+          result.archiveFilename,
+        );
+        notice = `Exported evidence pack ZIP ${result.archiveFilename} (${result.entryCount} entries, ${result.mediaCount} media, manifest ${result.manifestSha256}) and opened the share sheet.`;
+      } else {
+        const parentDir = await dialogs.pickExportDirectory();
+        if (!parentDir) {
+          return;
+        }
+        notice = null;
+        const result = await api.exportEvidencePack(exportDate, parentDir);
+        notice = `Exported evidence pack to ${result.path} (${result.entryCount} entries, ${result.mediaCount} media, manifest ${result.manifestSha256}).`;
       }
-      notice = null;
-      const result = await api.exportEvidencePack(exportDate, parentDir);
-      notice = `Exported evidence pack to ${result.path} (${result.entryCount} entries, ${result.mediaCount} media, manifest ${result.manifestSha256}).`;
     } catch (err) {
       error = messageOf(err);
-      if (snapshot) {
-        try {
-          snapshot = await api.verifyVault();
-          syncSelection();
-        } catch {
-          // keep the previous snapshot; the error above is already shown
-        }
-      }
+      await refreshAfterFailure();
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleExportVaultCopy(): Promise<void> {
+    if (busy || !snapshot) {
+      return;
+    }
+    busy = true;
+    error = null;
+    notice = null;
+    try {
+      const copy = await api.exportVaultCopy();
+      await api.shareFile(copy.path, 'application/octet-stream', copy.filename);
+      notice = `Exported vault copy ${copy.filename} (${copy.byteLen} bytes) to the app cache and opened the share sheet. One writer at a time: move the vault with export vault copy then import vault copy; separate copies are never merged.`;
+    } catch (err) {
+      error = messageOf(err);
+      await refreshAfterFailure();
     } finally {
       busy = false;
     }
@@ -278,14 +393,40 @@
   });
 
   onMount(() => {
-    const lastPath = localStorage.getItem(LAST_VAULT_KEY);
-    if (lastPath) {
-      void openPath(lastPath);
-    }
+    let cancelled = false;
+    const bootstrap = async () => {
+      try {
+        const info = await api.platformInfo();
+        if (!cancelled) {
+          platform = info;
+        }
+      } catch (err) {
+        if (!cancelled) {
+          error = messageOf(err);
+        }
+      }
+      if (cancelled || snapshot || busy) {
+        return;
+      }
+      if (platform.mobile) {
+        if (platform.liveVaultExists) {
+          await handleMobileOpen();
+        }
+      } else {
+        const lastPath = localStorage.getItem(LAST_VAULT_KEY);
+        if (lastPath) {
+          void openPath(lastPath);
+        }
+      }
+    };
+    void bootstrap();
     const timer = window.setInterval(() => {
       void runNotifications();
     }, NOTIFY_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   });
 
   const tabs: { id: Tab; label: string }[] = [
@@ -303,8 +444,11 @@
     <VaultGate
       {busy}
       {error}
-      onopen={() => handleOpen()}
-      oncreate={() => handleCreate()}
+      mobile={platform.mobile}
+      liveVaultExists={platform.liveVaultExists}
+      onopen={() => (platform.mobile ? handleMobileOpen() : handleOpen())}
+      oncreate={() => (platform.mobile ? handleMobileCreate() : handleCreate())}
+      onimport={() => handleMobileImport()}
     />
   {:else}
     <header class="vault-header">
@@ -344,6 +488,22 @@
           <button type="button" onclick={() => handleRecheck()} disabled={busy}>
             Re-verify
           </button>
+          {#if platform.mobile}
+            <button
+              type="button"
+              onclick={() => handleExportVaultCopy()}
+              disabled={busy}
+            >
+              Export vault copy
+            </button>
+            <button
+              type="button"
+              onclick={() => handleMobileImport()}
+              disabled={busy}
+            >
+              Import vault copy
+            </button>
+          {/if}
           <button
             type="button"
             onclick={() => handleExport()}
@@ -355,11 +515,23 @@
             Close vault
           </button>
         </div>
-        <p class="export-hint">
-          Writes evidence-pack-YYYY-MM-DD/ (evidence-pack.pdf, manifest.json and original
-          media) into a folder you choose. Original photo files are copied unchanged and
-          may contain embedded EXIF/GPS metadata.
-        </p>
+        {#if platform.mobile}
+          <p class="one-writer-hint">
+            One writer at a time: edit the vault on one device at a time; moving it uses
+            export vault copy then import vault copy; separate copies are never merged.
+          </p>
+          <p class="export-hint">
+            Writes evidence-pack-YYYY-MM-DD.zip in the app cache and opens the Android share
+            sheet (evidence-pack.pdf, manifest.json and original media). Original photo files
+            are copied unchanged and may contain embedded EXIF/GPS metadata.
+          </p>
+        {:else}
+          <p class="export-hint">
+            Writes evidence-pack-YYYY-MM-DD/ (evidence-pack.pdf, manifest.json and original
+            media) into a folder you choose. Original photo files are copied unchanged and
+            may contain embedded EXIF/GPS metadata.
+          </p>
+        {/if}
       </div>
     </header>
 
@@ -398,6 +570,7 @@
             rooms={snapshot.rooms}
             entries={snapshot.entries}
             readOnly={snapshot.info.readOnly}
+            mobile={platform.mobile}
             onsubmit={handleAddEntry}
             oncancel={() => (addingEntry = false)}
           />

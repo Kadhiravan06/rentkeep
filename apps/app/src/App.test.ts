@@ -20,6 +20,14 @@ vi.mock('./lib/api', () => ({
   completeReminder: vi.fn(),
   deleteReminder: vi.fn(),
   exportEvidencePack: vi.fn(),
+  platformInfo: vi.fn(),
+  createLiveVault: vi.fn(),
+  openLiveVault: vi.fn(),
+  importLiveVault: vi.fn(),
+  pickMediaSource: vi.fn(),
+  exportVaultCopy: vi.fn(),
+  exportEvidencePackShare: vi.fn(),
+  shareFile: vi.fn(),
 }));
 
 vi.mock('./lib/dialogs', () => ({
@@ -38,7 +46,12 @@ import * as api from './lib/api';
 import * as dialogs from './lib/dialogs';
 import * as notifications from './lib/notifications';
 import { LAST_VAULT_KEY } from './lib/api';
-import { makeReminder, makeSnapshot, makeVerification } from './lib/test-fixtures';
+import {
+  makePlatformInfo,
+  makeReminder,
+  makeSnapshot,
+  makeVerification,
+} from './lib/test-fixtures';
 import { datetimeLocalToMs } from './lib/time';
 
 const openVault = vi.mocked(api.openVault);
@@ -47,6 +60,7 @@ const createVault = vi.mocked(api.createVault);
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(notifications.dispatchDueReminders).mockResolvedValue([]);
+  vi.mocked(api.platformInfo).mockResolvedValue(makePlatformInfo());
   localStorage.clear();
 });
 
@@ -650,5 +664,303 @@ describe('App reminders wiring', () => {
       expect(screen.queryByText(/Exported evidence pack/)).toBeNull();
       expect(screen.getByText(/vault verification unavailable/)).toBeTruthy();
     });
+  });
+});
+
+describe('App mobile flows', () => {
+  const LIVE_PATH = '/data/user/0/dev.tenantevidence.app/files/vault.sqlite3';
+
+  function mobilePlatform(liveVaultExists: boolean) {
+    return makePlatformInfo({
+      platform: 'android',
+      mobile: true,
+      liveVaultPath: LIVE_PATH,
+      liveVaultExists,
+    });
+  }
+
+  function mobileSnapshot(overrides: Parameters<typeof makeSnapshot>[0] = {}) {
+    return makeSnapshot({
+      ...overrides,
+      info: {
+        path: LIVE_PATH,
+        vaultId: 'vault-mobile',
+        ...(overrides.info ?? {}),
+      },
+    });
+  }
+
+  it('shows mobile gate actions and one-writer guidance when no live vault exists', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(false));
+    render(App);
+    expect(
+      await screen.findByRole('button', { name: 'Create live vault' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import vault file' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open live vault' })).toBeNull();
+    expect(screen.getByText(/one device at a time/i)).toBeTruthy();
+    expect(screen.getByText(/never merged/i)).toBeTruthy();
+    expect(api.openLiveVault).not.toHaveBeenCalled();
+  });
+
+  it('auto-opens an existing live vault on mobile', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    const openLiveVault = vi.mocked(api.openLiveVault);
+    openLiveVault.mockResolvedValue(mobileSnapshot());
+    localStorage.setItem(LAST_VAULT_KEY, '/tmp/desktop-only.sqlite3');
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(LIVE_PATH)).toBeTruthy();
+    });
+    expect(openLiveVault).toHaveBeenCalledTimes(1);
+    expect(openVault).not.toHaveBeenCalled();
+    expect(dialogs.pickVaultToOpen).not.toHaveBeenCalled();
+  });
+
+  it('creates the app-private live vault from the mobile gate', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(false));
+    const createLiveVault = vi.mocked(api.createLiveVault);
+    createLiveVault.mockResolvedValue(mobileSnapshot());
+    render(App);
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Create live vault' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(LIVE_PATH)).toBeTruthy();
+    });
+    expect(createLiveVault).toHaveBeenCalledTimes(1);
+    expect(createVault).not.toHaveBeenCalled();
+    expect(screen.getByText(/Evidence pack ZIP|android share sheet/i)).toBeTruthy();
+    expect(screen.getByText(/One writer at a time/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Export vault copy' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import vault copy' })).toBeTruthy();
+  });
+
+  it('imports a vault file from the gate without confirmation when no live vault exists', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(false));
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const importLiveVault = vi.mocked(api.importLiveVault);
+    importLiveVault.mockResolvedValue(mobileSnapshot());
+    render(App);
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Import vault file' }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(LIVE_PATH)).toBeTruthy();
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(importLiveVault).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Imported vault copy/i)).toBeTruthy();
+  });
+
+  it('confirms replacement before importing over an existing live vault', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    const importLiveVault = vi.mocked(api.importLiveVault);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    const importButton = screen.getByRole('button', { name: 'Import vault copy' });
+    await fireEvent.click(importButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0]).toMatch(/replaces the current live vault/i);
+    expect(importLiveVault).not.toHaveBeenCalled();
+
+    const replacement = mobileSnapshot({
+      info: { vaultId: 'vault-replaced', entryCount: 3 },
+      entries: [],
+    });
+    importLiveVault.mockResolvedValue(replacement);
+    confirm.mockReturnValue(true);
+    await fireEvent.click(importButton);
+    await waitFor(() => {
+      expect(screen.getByText('vault-replaced')).toBeTruthy();
+    });
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(importLiveVault).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/Imported vault copy/i)).toBeTruthy();
+  });
+
+  it('confirms replacement for a gate import when a live vault already exists', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockRejectedValue(new Error('vault unreadable'));
+    const importLiveVault = vi.mocked(api.importLiveVault);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    render(App);
+    const importButton = await screen.findByRole('button', {
+      name: 'Import vault file',
+    });
+    await fireEvent.click(importButton);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(importLiveVault).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    importLiveVault.mockResolvedValue(mobileSnapshot());
+    await fireEvent.click(importButton);
+    await waitFor(() => {
+      expect(screen.getByText(LIVE_PATH)).toBeTruthy();
+    });
+    expect(importLiveVault).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a cancelled vault picker as a no-op', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(api.importLiveVault).mockResolvedValue(null);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import vault copy' }));
+    await waitFor(() => {
+      expect(api.importLiveVault).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByText(LIVE_PATH)).toBeTruthy();
+    expect(screen.queryByText(/Imported vault copy/i)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Import vault copy' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('shows errors and re-enables controls when mobile import fails', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(api.importLiveVault).mockRejectedValue(
+      new Error('not a tenant-evidence vault'),
+    );
+    vi.mocked(api.verifyVault).mockResolvedValue(mobileSnapshot());
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import vault copy' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('not a tenant-evidence vault');
+    expect(api.verifyVault).toHaveBeenCalled();
+    expect(
+      (screen.getByRole('button', { name: 'Import vault copy' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+
+  it('exports a mobile evidence pack ZIP and opens the share sheet', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    const shareExport = vi.mocked(api.exportEvidencePackShare);
+    shareExport.mockResolvedValue({
+      archivePath: '/cache/share/evidence-pack-2026-12-25.zip',
+      archiveFilename: 'evidence-pack-2026-12-25.zip',
+      exportDate: '2026-12-25',
+      entryCount: 2,
+      mediaCount: 1,
+      chainHead: 'cd'.repeat(32),
+      manifestSha256: 'ef'.repeat(32),
+    });
+    const shareFile = vi.mocked(api.shareFile);
+    shareFile.mockResolvedValue(undefined);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    const exportDate = screen.getByLabelText('Export date') as HTMLInputElement;
+    await fireEvent.input(exportDate, { target: { value: '2026-12-25' } });
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await waitFor(() => {
+      expect(shareExport).toHaveBeenCalledWith('2026-12-25');
+      expect(shareFile).toHaveBeenCalledWith(
+        '/cache/share/evidence-pack-2026-12-25.zip',
+        'application/zip',
+        'evidence-pack-2026-12-25.zip',
+      );
+    });
+    expect(dialogs.pickExportDirectory).not.toHaveBeenCalled();
+    const status = await screen.findByText(/Exported evidence pack ZIP/);
+    expect(status.textContent).toContain('evidence-pack-2026-12-25.zip');
+    expect(status.textContent).toContain('ef'.repeat(32));
+  });
+
+  it('exports a mobile vault copy, shares it and shows one-writer guidance', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    const exportVaultCopy = vi.mocked(api.exportVaultCopy);
+    exportVaultCopy.mockResolvedValue({
+      path: '/cache/share/tenant-evidence-vault-vault-11.sqlite3',
+      filename: 'tenant-evidence-vault-vault-11.sqlite3',
+      byteLen: 8192,
+    });
+    const shareFile = vi.mocked(api.shareFile);
+    shareFile.mockResolvedValue(undefined);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Export vault copy' }));
+    await waitFor(() => {
+      expect(exportVaultCopy).toHaveBeenCalledTimes(1);
+      expect(shareFile).toHaveBeenCalledWith(
+        '/cache/share/tenant-evidence-vault-vault-11.sqlite3',
+        'application/octet-stream',
+        'tenant-evidence-vault-vault-11.sqlite3',
+      );
+    });
+    const status = await screen.findByText(/Exported vault copy/);
+    expect(status.textContent).toContain('One writer at a time');
+    expect(status.textContent).toContain('never merged');
+  });
+
+  it('shows mobile export errors and refreshes verification', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    vi.mocked(api.exportEvidencePackShare).mockRejectedValue(
+      new Error('verification failed at entry 1: entry hash does not match payload; the vault is read-only'),
+    );
+    vi.mocked(api.verifyVault).mockResolvedValue(
+      mobileSnapshot({
+        info: {
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+      }),
+    );
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: /export full evidence pack/i }));
+    await waitFor(() => {
+      expect(api.verifyVault).toHaveBeenCalled();
+      const alerts = screen.getAllByRole('alert').map((el) => el.textContent ?? '');
+      expect(alerts.some((text) => text.includes('verification failed at entry 1'))).toBe(true);
+      expect(alerts.some((text) => text.includes('Verification failed at entry 1'))).toBe(true);
+    });
+    expect(api.shareFile).not.toHaveBeenCalled();
+    expect(
+      (screen.getByRole('button', { name: /export full evidence pack/i }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('mobile close keeps the live vault flag and returns to the open gate', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    vi.mocked(api.closeVault).mockResolvedValue(undefined);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close vault' }));
+    expect(
+      await screen.findByRole('button', { name: 'Open live vault' }),
+    ).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Import vault file' })).toBeTruthy();
+    expect(localStorage.getItem(LAST_VAULT_KEY)).toBeNull();
+  });
+
+  it('uses mobile capture buttons in the add-entry form', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(false));
+    vi.mocked(api.createLiveVault).mockResolvedValue(mobileSnapshot());
+    render(App);
+    await fireEvent.click(
+      await screen.findByRole('button', { name: 'Create live vault' }),
+    );
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
+    expect(await screen.findByRole('button', { name: 'Take photo' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Add photos' })).toBeTruthy();
   });
 });

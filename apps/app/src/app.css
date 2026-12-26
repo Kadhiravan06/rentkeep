@@ -525,3 +525,148 @@ button:disabled {
   font-size: 0.8rem;
   color: #52606d;
 }
+
+.one-writer-hint {
+  margin: 0.6rem 0 0;
+  font-size: 0.85rem;
+  color: #52606d;
+}
+
+.photo-source-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+@media (max-width: 700px) {
+  main {
+    padding: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  h1 {
+    font-size: 1.35rem;
+  }
+
+  .gate {
+    margin: 1rem auto 0;
+    padding: 1rem;
+    border-radius: 8px;
+  }
+
+  .gate-actions,
+  .vault-actions,
+  .form-actions,
+  .timeline-toolbar,
+  .room-row,
+  .row-actions,
+  .photo-source-actions {
+    flex-wrap: wrap;
+  }
+
+  .vault-actions,
+  .form-actions,
+  .inline-form {
+    align-items: stretch;
+  }
+
+  .vault-actions > button,
+  .vault-actions > .export-date,
+  .gate-actions > button,
+  .form-actions > button,
+  .inline-form > button,
+  .photo-source-actions > button,
+  .reminder-form > button {
+    flex: 1 1 auto;
+  }
+
+  .vault-meta dl {
+    grid-template-columns: 1fr;
+  }
+
+  .tabs {
+    flex-wrap: wrap;
+    border-bottom: none;
+  }
+
+  .tabs button {
+    flex: 1 1 40%;
+    min-height: 44px;
+    border: 1px solid #d9dee5;
+    border-radius: 8px;
+    background: #ffffff;
+  }
+
+  .tabs button.active {
+    border-color: #1f2933;
+    background: #eef2ff;
+  }
+
+  .entry-row,
+  .photo-card,
+  .draft-photo,
+  .reminder-row,
+  .room-row,
+  .detail-header {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .photo-card img,
+  .draft-photo img {
+    max-width: 100%;
+    max-height: 220px;
+    align-self: flex-start;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .form-grid .span-2 {
+    grid-column: auto;
+  }
+
+  .reminder-form {
+    grid-template-columns: 1fr;
+  }
+
+  .inline-form input,
+  .filters .grow {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .filters label,
+  .filters input,
+  .filters select {
+    min-width: 0;
+    flex: 1 1 100%;
+  }
+
+  .export-date {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+
+  .export-date input {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    min-height: 44px;
+  }
+
+  textarea {
+    min-height: 5rem;
+  }
+
+  .entry-form,
+  .entry-detail {
+    padding: 0.75rem;
+  }
+}

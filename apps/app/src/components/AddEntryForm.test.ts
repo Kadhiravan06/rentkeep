@@ -2,9 +2,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/sv
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/dialogs', () => ({ pickMediaPaths: vi.fn() }));
-vi.mock('../lib/api', () => ({ inspectMedia: vi.fn() }));
+vi.mock('../lib/api', () => ({
+  inspectMedia: vi.fn(),
+  pickMediaSource: vi.fn(),
+}));
 
-import { inspectMedia } from '../lib/api';
+import { inspectMedia, pickMediaSource } from '../lib/api';
 import { pickMediaPaths } from '../lib/dialogs';
 import AddEntryForm from './AddEntryForm.svelte';
 import { makeEntry, makeRoom } from '../lib/test-fixtures';
@@ -12,6 +15,7 @@ import { datetimeLocalToMs, msToDatetimeLocal } from '../lib/time';
 import type { MediaDraft } from '../lib/types';
 
 const mockPick = vi.mocked(pickMediaPaths);
+const mockPickSource = vi.mocked(pickMediaSource);
 const mockInspect = vi.mocked(inspectMedia);
 
 const rooms = [makeRoom({ id: 'room-1', name: 'Kitchen' })];
@@ -274,5 +278,106 @@ describe('AddEntryForm', () => {
     });
     await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(oncancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('mobile shows Take photo and Add photos using pickMediaSource', async () => {
+    mockPickSource
+      .mockResolvedValueOnce(['/cache/incoming/1/camera-1.jpg'])
+      .mockResolvedValueOnce(['/cache/incoming/2/gallery.png']);
+    mockInspect
+      .mockResolvedValueOnce([
+        draft({
+          path: '/cache/incoming/1/camera-1.jpg',
+          filename: 'camera-1.jpg',
+          exifCapturedAt: EXIF_MS,
+        }),
+      ])
+      .mockResolvedValueOnce([
+        draft({
+          path: '/cache/incoming/2/gallery.png',
+          filename: 'gallery.png',
+          mime: 'image/png',
+          previewDataUrl: 'data:image/png;base64,BBB',
+        }),
+      ]);
+    const onsubmit = vi.fn().mockResolvedValue(undefined);
+    render(AddEntryForm, {
+      props: {
+        rooms,
+        entries,
+        readOnly: false,
+        mobile: true,
+        onsubmit,
+        oncancel: vi.fn(),
+      },
+    });
+
+    expect(screen.queryByRole('button', { name: /Take photo/i })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Take photo' }));
+    await screen.findByText('camera-1.jpg');
+    expect(mockPickSource).toHaveBeenNthCalledWith(1, 'camera');
+    expect(mockPick).not.toHaveBeenCalled();
+    const occurredInput = screen.getByLabelText('Occurred at') as HTMLInputElement;
+    expect(occurredInput.value).toBe(msToDatetimeLocal(EXIF_MS));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('gallery.png');
+    expect(mockPickSource).toHaveBeenNthCalledWith(2, 'gallery');
+    expect(mockPick).not.toHaveBeenCalled();
+    expect(mockInspect).toHaveBeenNthCalledWith(1, ['/cache/incoming/1/camera-1.jpg']);
+    expect(mockInspect).toHaveBeenNthCalledWith(2, ['/cache/incoming/2/gallery.png']);
+
+    const titleInput = screen.getByLabelText('Title') as HTMLInputElement;
+    await fireEvent.input(titleInput, { target: { value: 'Mobile entry' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    await waitFor(() => {
+      expect(onsubmit).toHaveBeenCalledTimes(1);
+    });
+    expect(onsubmit.mock.calls[0][0].mediaPaths).toEqual([
+      '/cache/incoming/1/camera-1.jpg',
+      '/cache/incoming/2/gallery.png',
+    ]);
+  });
+
+  it('mobile guards overlapping capture requests and disables capture when read-only', async () => {
+    let resolvePick!: (paths: string[]) => void;
+    mockPickSource.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        resolvePick = resolve;
+      }),
+    );
+    const props = {
+      rooms: [],
+      entries: [],
+      readOnly: false,
+      mobile: true,
+      onsubmit: vi.fn(),
+      oncancel: vi.fn(),
+    };
+    const { unmount } = render(AddEntryForm, { props });
+    const takePhoto = screen.getByRole('button', { name: 'Take photo' }) as HTMLButtonElement;
+    const addPhotos = screen.getByRole('button', { name: 'Add photos' }) as HTMLButtonElement;
+    await fireEvent.click(takePhoto);
+    expect(takePhoto.disabled).toBe(true);
+    expect(addPhotos.disabled).toBe(true);
+    await fireEvent.click(addPhotos);
+    expect(mockPickSource).toHaveBeenCalledTimes(1);
+    expect(mockPickSource).toHaveBeenCalledWith('camera');
+    resolvePick([]);
+    await waitFor(() => {
+      expect(takePhoto.disabled).toBe(false);
+      expect(addPhotos.disabled).toBe(false);
+    });
+    unmount();
+
+    render(AddEntryForm, {
+      props: { ...props, readOnly: true },
+    });
+    expect(
+      (screen.getByRole('button', { name: 'Take photo' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(
+      (screen.getByRole('button', { name: 'Add photos' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 });

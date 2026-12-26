@@ -1,20 +1,28 @@
 <script lang="ts">
-  import { inspectMedia } from '../lib/api';
+  import { inspectMedia, pickMediaSource } from '../lib/api';
   import { pickMediaPaths } from '../lib/dialogs';
   import { ENTRY_KINDS, kindLabel } from '../lib/filters';
   import { datetimeLocalToMs, formatBytes, msToDatetimeLocal } from '../lib/time';
-  import type { EntryView, MediaDraft, NewEntryInput, RoomView } from '../lib/types';
+  import type {
+    EntryView,
+    MediaDraft,
+    MobileMediaSource,
+    NewEntryInput,
+    RoomView,
+  } from '../lib/types';
 
   let {
     rooms,
     entries,
     readOnly,
+    mobile = false,
     onsubmit,
     oncancel,
   }: {
     rooms: RoomView[];
     entries: EntryView[];
     readOnly: boolean;
+    mobile?: boolean;
     onsubmit: (input: NewEntryInput) => Promise<void> | void;
     oncancel: () => void;
   } = $props();
@@ -35,14 +43,16 @@
     return err instanceof Error ? err.message : String(err);
   }
 
-  async function handlePickPhotos(): Promise<void> {
+  async function handlePickPhotos(source?: MobileMediaSource): Promise<void> {
     if (picking) {
       return;
     }
     picking = true;
     error = null;
     try {
-      const paths = await pickMediaPaths();
+      const paths = source
+        ? await pickMediaSource(source)
+        : await pickMediaPaths();
       if (paths.length === 0) {
         return;
       }
@@ -164,13 +174,32 @@
 
   <div class="photo-picker">
     <h3>Photos</h3>
-    <button
-      type="button"
-      onclick={() => handlePickPhotos()}
-      disabled={readOnly || picking}
-    >
-      Add photos
-    </button>
+    {#if mobile}
+      <div class="photo-source-actions">
+        <button
+          type="button"
+          onclick={() => handlePickPhotos('camera')}
+          disabled={readOnly || picking}
+        >
+          Take photo
+        </button>
+        <button
+          type="button"
+          onclick={() => handlePickPhotos('gallery')}
+          disabled={readOnly || picking}
+        >
+          Add photos
+        </button>
+      </div>
+    {:else}
+      <button
+        type="button"
+        onclick={() => handlePickPhotos()}
+        disabled={readOnly || picking}
+      >
+        Add photos
+      </button>
+    {/if}
     {#if drafts.length > 0}
       <ul class="draft-photos">
         {#each drafts as draft (draft.path)}

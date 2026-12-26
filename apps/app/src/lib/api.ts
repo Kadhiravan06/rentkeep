@@ -4,7 +4,11 @@ import type {
   ExportSummary,
   MediaData,
   MediaDraft,
+  MobileMediaSource,
   NewEntryInput,
+  PlatformInfo,
+  ShareExportSummary,
+  VaultCopy,
   VaultSnapshot,
 } from './types';
 
@@ -97,4 +101,42 @@ export function exportEvidencePack(
   parentDir: string,
 ): Promise<ExportSummary> {
   return call('export_evidence_pack', { exportDate, parentDir });
+}
+
+export function platformInfo(): Promise<PlatformInfo> {
+  return call('platform_info');
+}
+
+export function createLiveVault(): Promise<VaultSnapshot> {
+  return call('create_live_vault');
+}
+
+export function openLiveVault(): Promise<VaultSnapshot> {
+  return call('open_live_vault');
+}
+
+export function importLiveVault(): Promise<VaultSnapshot | null> {
+  return call('import_live_vault');
+}
+
+export function pickMediaSource(source: MobileMediaSource): Promise<string[]> {
+  return call('pick_media_source', { source });
+}
+
+export function exportVaultCopy(): Promise<VaultCopy> {
+  return call('export_vault_copy');
+}
+
+export function exportEvidencePackShare(
+  exportDate: string,
+): Promise<ShareExportSummary> {
+  return call('export_evidence_pack_share', { exportDate });
+}
+
+export function shareFile(
+  path: string,
+  mime: string,
+  title: string | null = null,
+): Promise<void> {
+  return call('share_file', { path, mime, title });
 }

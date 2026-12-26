@@ -106,6 +106,62 @@ describe('api client', () => {
       exportDate: '2026-12-25',
       parentDir: '/tmp/exports',
     });
+    mockInvoke.mockClear();
+  });
+
+  it('exposes mobile platform, live-vault, capture and share wrappers', async () => {
+    await api.platformInfo();
+    expect(mockInvoke).toHaveBeenCalledWith('platform_info');
+    mockInvoke.mockClear();
+
+    await api.createLiveVault();
+    expect(mockInvoke).toHaveBeenCalledWith('create_live_vault');
+    mockInvoke.mockClear();
+
+    await api.openLiveVault();
+    expect(mockInvoke).toHaveBeenCalledWith('open_live_vault');
+    mockInvoke.mockClear();
+
+    await api.importLiveVault();
+    expect(mockInvoke).toHaveBeenCalledWith('import_live_vault');
+    mockInvoke.mockClear();
+
+    await api.pickMediaSource('camera');
+    expect(mockInvoke).toHaveBeenCalledWith('pick_media_source', {
+      source: 'camera',
+    });
+    mockInvoke.mockClear();
+
+    await api.pickMediaSource('gallery');
+    expect(mockInvoke).toHaveBeenCalledWith('pick_media_source', {
+      source: 'gallery',
+    });
+    mockInvoke.mockClear();
+
+    await api.exportVaultCopy();
+    expect(mockInvoke).toHaveBeenCalledWith('export_vault_copy');
+    mockInvoke.mockClear();
+
+    await api.exportEvidencePackShare('2026-12-25');
+    expect(mockInvoke).toHaveBeenCalledWith('export_evidence_pack_share', {
+      exportDate: '2026-12-25',
+    });
+    mockInvoke.mockClear();
+
+    await api.shareFile('/cache/share/pack.zip', 'application/zip', 'Evidence pack');
+    expect(mockInvoke).toHaveBeenCalledWith('share_file', {
+      path: '/cache/share/pack.zip',
+      mime: 'application/zip',
+      title: 'Evidence pack',
+    });
+    mockInvoke.mockClear();
+
+    await api.shareFile('/cache/share/pack.zip', 'application/zip');
+    expect(mockInvoke).toHaveBeenCalledWith('share_file', {
+      path: '/cache/share/pack.zip',
+      mime: 'application/zip',
+      title: null,
+    });
   });
 
   it('wraps rejected invoke errors as Error with a clean message', async () => {
