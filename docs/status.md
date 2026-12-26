@@ -5,10 +5,9 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Task 1 complete (Android project committed with release manifest offline,
-  debug INTERNET overlay, cache-only FileProvider, ADR 0008 and offline audit); M4 Task 2
-  backend complete and committed; Tasks 3–5 implemented in the working tree and awaiting
-  task commits (Rust mobile module, Kotlin plugin, mobile UI, scheduled reminders)
+- Task: M4 Tasks 1–3 complete and committed (Android project/offline posture, transfer/
+  archive backend, Kotlin plugin + mobile commands); Tasks 4–5 implemented in the working
+  tree and awaiting task commits (mobile UI, scheduled reminders)
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
 - Last commit: see `git log -1`
@@ -56,6 +55,14 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-26: M4 Task 3 — local Kotlin `TenantMobilePlugin.kt` (camera capture via
+  `ACTION_IMAGE_CAPTURE` into `cacheDir/incoming/<ts>/`, multi-photo `ACTION_GET_CONTENT`
+  picker ≤20/≤25 MiB each, SAF `ACTION_OPEN_DOCUMENT` vault picker ≤2 GiB, cache-only
+  FileProvider share sheet with read grant); Rust `mobile.rs` (`AppPaths`, `AndroidMobile`,
+  `tenant-mobile` plugin registration, cache path validation, desktop fail-closed errors,
+  `PlatformInfo`/live vault/pick/share commands in `lib.rs`). Host fmt/offline/clippy/
+  app tests (48 unit + 1 acceptance) pass; Android debug build compiled Kotlin plugin and
+  all four ABI libs (APK built).
 - 2026-12-25/26: M4 Task 1 — Tauri-generated Android project tracked under
   `apps/app/src-tauri/gen/android`; release `AndroidManifest.xml` has no INTERNET/CAMERA/
   storage permissions, debug-only overlay adds INTERNET for the Vite dev server;

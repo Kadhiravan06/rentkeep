@@ -3,15 +3,19 @@
 pub mod archive;
 pub mod error;
 pub mod media;
+pub mod mobile;
 pub mod session;
 pub mod views;
 
+use crate::mobile::{AndroidMobile, AppPaths, PlatformInfo};
 use crate::session::{now_ms, Session};
 use crate::views::{
-    EntryView, ExportSummaryView, MediaData, MediaDraft, NewEntryInput, VaultSnapshot,
+    EntryView, ExportSummaryView, MediaData, MediaDraft, NewEntryInput, ShareExportView,
+    VaultCopyView, VaultSnapshot,
 };
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
-use tauri::State;
+use tauri::{Manager, State};
 
 fn lock_session<'a>(
     state: &'a State<'_, Mutex<Session>>,
@@ -162,11 +166,119 @@ fn export_evidence_pack(
         .map_err(|e| e.to_string())
 }
 
+#[tauri::command(async)]
+fn platform_info(paths: State<'_, AppPaths>) -> PlatformInfo {
+    mobile::platform_info_for(cfg!(target_os = "android"), Some(&paths.data_dir))
+}
+
+#[tauri::command(async)]
+fn create_live_vault(
+    state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
+) -> Result<VaultSnapshot, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    let mut session = lock_session(&state)?;
+    session
+        .create_live_vault(&paths.data_dir, now_ms())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn open_live_vault(
+    state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
+) -> Result<VaultSnapshot, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    let mut session = lock_session(&state)?;
+    session
+        .open_live_vault(&paths.data_dir)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn import_live_vault(
+    state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
+    mobile: State<'_, AndroidMobile>,
+) -> Result<Option<VaultSnapshot>, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    let candidate = match mobile::pick_vault_file(&paths, &mobile).map_err(|e| e.to_string())? {
+        Some(path) => path,
+        None => return Ok(None),
+    };
+    let candidate_path = PathBuf::from(&candidate);
+    let result = {
+        let mut session = lock_session(&state)?;
+        session.import_live_vault(&paths.data_dir, &candidate_path)
+    };
+    mobile::cleanup_incoming_file(&paths, &candidate_path);
+    result.map(Some).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn pick_media_source(
+    paths: State<'_, AppPaths>,
+    mobile: State<'_, AndroidMobile>,
+    source: String,
+) -> Result<Vec<String>, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    mobile::pick_media(&paths, &mobile, &source).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn export_vault_copy(
+    state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
+) -> Result<VaultCopyView, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    let session = lock_session(&state)?;
+    session
+        .export_live_vault_copy(&paths.data_dir, &paths.share_dir())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn export_evidence_pack_share(
+    state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
+    export_date: String,
+) -> Result<ShareExportView, String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    let mut session = lock_session(&state)?;
+    session
+        .export_evidence_pack_share(
+            &export_date,
+            &paths.export_work_root(),
+            &paths.share_dir(),
+            now_ms(),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
+fn share_file(
+    paths: State<'_, AppPaths>,
+    mobile: State<'_, AndroidMobile>,
+    path: String,
+    mime: String,
+    title: Option<String>,
+) -> Result<(), String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    mobile::share_file(&paths, &mobile, &path, &mime, title.as_deref()).map_err(|e| e.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(mobile::init())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let cache_dir = app.path().app_cache_dir()?;
+            app.manage(AppPaths::from_roots(data_dir, cache_dir));
+            Ok(())
+        })
         .manage(Mutex::new(Session::new()))
         .invoke_handler(tauri::generate_handler![
             create_vault,
@@ -184,7 +296,15 @@ pub fn run() {
             update_reminder,
             complete_reminder,
             delete_reminder,
-            export_evidence_pack
+            export_evidence_pack,
+            platform_info,
+            create_live_vault,
+            open_live_vault,
+            import_live_vault,
+            pick_media_source,
+            export_vault_copy,
+            export_evidence_pack_share,
+            share_file
         ])
         .run(tauri::generate_context!())
         .expect("error while running tenant-evidence");
