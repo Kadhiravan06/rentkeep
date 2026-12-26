@@ -40,6 +40,7 @@ vi.mock('./lib/dialogs', () => ({
 vi.mock('./lib/notifications', () => ({
   NOTIFY_INTERVAL_MS: 30_000,
   dispatchDueReminders: vi.fn(),
+  syncScheduledReminders: vi.fn(),
 }));
 
 import * as api from './lib/api';
@@ -60,6 +61,7 @@ const createVault = vi.mocked(api.createVault);
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(notifications.dispatchDueReminders).mockResolvedValue([]);
+  vi.mocked(notifications.syncScheduledReminders).mockResolvedValue([]);
   vi.mocked(api.platformInfo).mockResolvedValue(makePlatformInfo());
   localStorage.clear();
 });
@@ -639,6 +641,31 @@ describe('App reminders wiring', () => {
     expect(screen.getByText(/embedded EXIF\/GPS metadata/i)).toBeTruthy();
   });
 
+  it('keeps desktop reminder dispatch local and never schedules mobile notifications', async () => {
+    const path = '/tmp/desktop-reminders.sqlite3';
+    localStorage.setItem(LAST_VAULT_KEY, path);
+    openVault.mockResolvedValue(
+      makeSnapshot({
+        info: { path },
+        reminders: [
+          makeReminder({
+            id: 'desktop-future',
+            title: 'Later',
+            dueAt: Date.now() + 60_000,
+          }),
+        ],
+      }),
+    );
+    render(App);
+    await waitFor(() => {
+      expect(screen.getByText(path)).toBeTruthy();
+    });
+    await waitFor(() => {
+      expect(notifications.dispatchDueReminders).toHaveBeenCalled();
+    });
+    expect(notifications.syncScheduledReminders).not.toHaveBeenCalled();
+  });
+
   it('clears export notice when re-verification errors', async () => {
     const path = '/tmp/export-reverify-error.sqlite3';
     localStorage.setItem(LAST_VAULT_KEY, path);
@@ -962,5 +989,67 @@ describe('App mobile flows', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Add entry' }));
     expect(await screen.findByRole('button', { name: 'Take photo' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Add photos' })).toBeTruthy();
+  });
+
+  it('schedules future mobile reminders once per change and skips duplicate dispatch', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    const dueAt = Date.now() + 60_000;
+    const futureReminder = makeReminder({
+      id: 'future-r',
+      title: 'Pay rent',
+      dueAt,
+    });
+    const snapshot = mobileSnapshot({ reminders: [futureReminder] });
+    vi.mocked(api.openLiveVault).mockResolvedValue(snapshot);
+    const sync = vi.mocked(notifications.syncScheduledReminders);
+    sync.mockResolvedValue(['future-r']);
+    const dispatch = vi.mocked(notifications.dispatchDueReminders);
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await waitFor(() => {
+      expect(sync).toHaveBeenCalledTimes(1);
+    });
+    expect(sync).toHaveBeenCalledWith([futureReminder], expect.any(Number));
+    await waitFor(() => {
+      const reverify = screen.getByRole('button', {
+        name: 'Re-verify',
+      }) as HTMLButtonElement;
+      expect(reverify.disabled).toBe(false);
+    });
+    await Promise.resolve();
+
+    // Unrelated snapshot change: same reminders, no reschedule and no duplicate dispatch.
+    vi.mocked(api.verifyVault).mockResolvedValue(snapshot);
+    const dispatchCallsBefore = dispatch.mock.calls.length;
+    await fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }));
+    await waitFor(() => {
+      expect(dispatch.mock.calls.length).toBeGreaterThan(dispatchCallsBefore);
+    });
+    expect(sync).toHaveBeenCalledTimes(1);
+    const notified = dispatch.mock.calls[dispatch.mock.calls.length - 1]?.[2];
+    expect(notified?.has('future-r')).toBe(true);
+    await waitFor(() => {
+      expect(
+        (screen.getByRole('button', { name: 'Re-verify' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
+    });
+
+    // Reminder change: reschedule the updated set.
+    const changed = mobileSnapshot({
+      reminders: [
+        makeReminder({
+          id: 'future-r',
+          title: 'Pay rent now',
+          dueAt: dueAt + 5_000,
+        }),
+      ],
+    });
+    vi.mocked(api.verifyVault).mockResolvedValue(changed);
+    await fireEvent.click(screen.getByRole('button', { name: 'Re-verify' }));
+    await waitFor(() => {
+      expect(sync).toHaveBeenCalledTimes(2);
+    });
+    expect(sync.mock.calls[1][0]).toEqual(changed.reminders);
   });
 });

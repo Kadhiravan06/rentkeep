@@ -11,10 +11,20 @@
   import RoomsPanel from './components/RoomsPanel.svelte';
   import SearchPanel from './components/SearchPanel.svelte';
   import RemindersPanel from './components/RemindersPanel.svelte';
-  import { dispatchDueReminders, NOTIFY_INTERVAL_MS } from './lib/notifications';
+  import {
+    dispatchDueReminders,
+    NOTIFY_INTERVAL_MS,
+    syncScheduledReminders,
+  } from './lib/notifications';
   import { initialPlatformInfo } from './lib/platform';
   import { localDateString } from './lib/time';
-  import type { EntryView, NewEntryInput, PlatformInfo, VaultSnapshot } from './lib/types';
+  import type {
+    EntryView,
+    NewEntryInput,
+    PlatformInfo,
+    ReminderView,
+    VaultSnapshot,
+  } from './lib/types';
 
   type Tab = 'timeline' | 'rooms' | 'search' | 'reminders';
 
@@ -28,6 +38,7 @@
   let exportDate = $state(localDateString());
   let platform = $state<PlatformInfo>(initialPlatformInfo());
   const notifiedIds = new Set<string>();
+  let lastScheduledSignature = '';
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
@@ -390,6 +401,43 @@
     }
     void current.reminders;
     void runNotifications();
+  });
+
+  function reminderScheduleSignature(
+    vaultId: string,
+    reminders: ReminderView[],
+  ): string {
+    return `${vaultId}\n${reminders
+      .map(
+        (reminder) =>
+          `${reminder.id}:${reminder.dueAt}:${reminder.completedAt ?? ''}:${reminder.title}`,
+      )
+      .join('|')}`;
+  }
+
+  $effect(() => {
+    const current = snapshot;
+    if (!current || !platform.mobile) {
+      lastScheduledSignature = '';
+      return;
+    }
+    const signature = reminderScheduleSignature(
+      current.info.vaultId,
+      current.reminders,
+    );
+    if (signature === lastScheduledSignature) {
+      return;
+    }
+    lastScheduledSignature = signature;
+    void syncScheduledReminders(current.reminders, Date.now())
+      .then((scheduled) => {
+        for (const id of scheduled) {
+          notifiedIds.add(id);
+        }
+      })
+      .catch(() => {
+        // scheduling is best-effort; reminders stay pending in the vault
+      });
   });
 
   onMount(() => {

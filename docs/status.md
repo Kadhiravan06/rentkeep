@@ -5,9 +5,9 @@ Last updated: 2026-12-25
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Tasks 1–4 complete and committed (Android project/offline posture, transfer/
-  archive backend, Kotlin plugin + mobile commands, mobile vault/capture/share UI);
-  Task 5 scheduled reminders implemented in the working tree and awaiting its commit
+- Task: M4 Tasks 1–5 complete and committed (Android project/offline posture, transfer/
+  archive backend, Kotlin plugin + mobile commands, mobile vault/capture/share UI,
+  Android scheduled reminders); Task 6 docs/emulator acceptance/release APK pending
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
 - Last commit: see `git log -1`
@@ -55,6 +55,14 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-26: M4 Task 5 — Android scheduled reminder notifications:
+  `reminderNotificationId` stable FNV-1a 31-bit ids; `syncScheduledReminders` cancels
+  pending plugin notifications, requests permission only when future incomplete reminders
+  exist, schedules each via `Schedule.at(new Date(dueAt))`, ignores past/complete items,
+  and swallows plugin errors; App mobile effect tracks a reminder signature to reschedule
+  only on reminder/vault changes and marks scheduled ids notified so local dispatch does
+  not duplicate; desktop dispatch unchanged. `svelte-check` 0 errors/warnings, 116
+  frontend tests across 14 files pass, Vite build succeeds.
 - 2026-12-26: M4 Task 4 — mobile frontend: TS `PlatformInfo`/`VaultCopy`/
   `ShareExportSummary` types and API wrappers; `platformInfo` startup check, mobile gate
   (create/open live vault, import with replace confirmation and one-writer guidance),
