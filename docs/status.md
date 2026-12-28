@@ -4,10 +4,12 @@ Last updated: 2026-12-28
 
 ## Current
 
-- Milestone: M4 — Android app complete and merged into `main` (fast-forward to
-  `1f54b45`, ledger merge commit follows); M1–M4 complete
-- Task: no active task; next is to write and execute the M5 Release plan
-  (`docs/plans/`), starting from `docs/milestones.md` M5 acceptance criteria
+- Milestone: M4 — Android app complete and merged into `main`; M1–M4 complete; repo
+  published publicly as `https://github.com/Kadhiravan06/rentkeep`
+- Task: no active M5 task yet; local release binaries/APK built and README updated for
+  the RentKeep repo name and release build instructions; next is to write and execute
+  the M5 Release plan (`docs/plans/`), starting from `docs/milestones.md` M5 acceptance
+  criteria
 - Plan file: `docs/plans/2026-12-25-m4-android.md` complete; previous M3 plan complete
   and merged locally at `b279cb7`
 - Last commit: see `git log -1`
@@ -67,6 +69,15 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-28: local release builds and repo cleanup: `npm --prefix apps/app run tauri --
+  build` built `target/release/tenant-evidence-app` (22M) and `cargo build --release -p
+  tenant-evidence-cli` built `target/release/tenant-evidence` (3.6M); copied the current
+  Android universal unsigned release APK to
+  `target/release/tenant-evidence-0.1.0-android-universal-unsigned.apk` and wrote
+  `target/release/SHA256SUMS`. Removed leftover scratch directories (`.ruff_cache`,
+  `.superpowers`, `/tmp/opencode` test artifacts). Updated `README.md` with the RentKeep
+  repo name/URL, M0–M4 status, local release build instructions/outputs, Android build
+  notes and offline verification commands. No release tag or GitHub Release published.
 - 2026-12-28: merged `m4-android` into `main` locally (fast-forward `0f33f31..1f54b45`,
   includes Tasks 1–6 and review fix commit `1f54b45`), reran the full direct-equivalent
   gate on `main` (fmt, offline, docs, svelte-check 0/0, 131 frontend tests/14 files,

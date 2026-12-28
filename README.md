@@ -1,9 +1,11 @@
-# tenant-evidence (working title)
+# RentKeep
 
-A local-first privacy app for renters on desktop and Android. Log apartment condition,
-repair requests and landlord communications in a tamper-evident, hash-chained timeline,
-and export a reproducible evidence pack for disputes. Offline by default, no accounts,
-no telemetry.
+**RentKeep** (working title in code and docs: `tenant-evidence`) is a local-first
+privacy app for renters on desktop and Android. Log apartment condition, repair requests
+and landlord communications in a tamper-evident, hash-chained timeline, and export a
+reproducible evidence pack for disputes. Offline by default, no accounts, no telemetry.
+
+Repository: https://github.com/Kadhiravan06/rentkeep
 
 > "Tamper-evident evidence record" — never "court-admissible". No legal advice.
 
@@ -56,7 +58,33 @@ read-only export gate) and `docs/manual-test-m4.md` (Android build, permissions/
 audit, camera/gallery capture, reminders, vault transfer, pack ZIP share and tamper
 checks). The export button and date input are disabled whenever verification fails.
 
-### Android (M4)
+## Release builds
+
+Build Linux desktop and CLI release binaries locally:
+
+```bash
+# Desktop release binary (runs `npm run build` first via Tauri)
+npm --prefix apps/app run tauri -- build
+
+# CLI release binary (verify-vault / verify-pack)
+cargo build --release -p tenant-evidence-cli
+```
+
+Outputs:
+
+- `target/release/tenant-evidence-app` — Linux desktop app (frontend bundle embedded;
+  offline by default, no network/telemetry)
+- `target/release/tenant-evidence` — standalone offline verifier CLI
+- `target/release/tenant-evidence-0.1.0-android-universal-unsigned.apk` — Android
+  universal release APK (built with `tauri android build --apk --ci`; unsigned, sign
+  with your own release keystore before distributing)
+- `target/release/SHA256SUMS` — checksums for the local release artifacts
+
+The desktop bundle is not yet packaged as AppImage/deb; that and CI publishing are M5
+work. `tenant-evidence` remains the current crate/binary/package identifier until an
+M5 rename.
+
+## Android
 
 The Android project lives under `apps/app/src-tauri/gen/android` (package
 `dev.tenantevidence.app`). It needs JDK 21, Android SDK platform 37 / build-tools 37.0.0 /
@@ -83,14 +111,25 @@ adb shell am start -n dev.tenantevidence.app/.MainActivity
 On Android the live vault is fixed at app-private storage
 (`app_data_dir()/vault.sqlite3`, i.e. `/data/user/0/dev.tenantevidence.app/vault.sqlite3`);
 moving data between phone and desktop uses explicit **Export vault copy** → share sheet
-and **Import vault copy** (with replacement confirmation) — never a merge. Evidence packs are exported as `evidence-pack-<date>.zip` in the app cache
-and shared through the Android share sheet; unzip on desktop and run `verify-pack` on the
-`evidence-pack-<date>` directory. The share sheet opens or the file can be pulled from
-`cache/share` on an emulator for testing.
+and **Import vault copy** (with replacement confirmation) — never a merge. Evidence packs
+are exported as `evidence-pack-<date>.zip` in the app cache and shared through the Android
+share sheet; unzip on desktop and run `verify-pack` on the `evidence-pack-<date>`
+directory. The share sheet opens or the file can be pulled from `cache/share` on an
+emulator for testing.
 
-Verify a pack offline:
+## Verify a pack offline
+
+Build the CLI (debug or release) and verify an exported pack directory:
 
 ```bash
 cargo build -p tenant-evidence-cli
 ./target/debug/tenant-evidence verify-pack path/to/evidence-pack-YYYY-MM-DD
+
+# Or with the release build:
+./target/release/tenant-evidence verify-pack path/to/evidence-pack-YYYY-MM-DD
+./target/release/tenant-evidence verify-vault path/to/vault.sqlite3
 ```
+
+The verifier checks `manifest.json`, recomputes every entry hash and the chain head,
+checks media bytes/lengths, and confirms the PDF exists. It prints `OK: ...` (exit 0),
+`FAIL at <location>: <reason>` (exit 1), or `error: ...` (exit 2). No network is used.
