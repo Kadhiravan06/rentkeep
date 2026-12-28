@@ -4,12 +4,12 @@ Last updated: 2026-12-28
 
 ## Current
 
-- Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Tasks 1–6 complete and whole-branch review fix pass complete (High/Medium
-  and inexpensive valid Lows fixed test-first); release APK rebuilt and smoke-checked;
-  fast-forward merge to `main`, ledger update and gate on `main` remain
-- Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
-  merged locally at `b279cb7`
+- Milestone: M4 — Android app complete and merged into `main` (fast-forward to
+  `1f54b45`, ledger merge commit follows); M1–M4 complete
+- Task: no active task; next is to write and execute the M5 Release plan
+  (`docs/plans/`), starting from `docs/milestones.md` M5 acceptance criteria
+- Plan file: `docs/plans/2026-12-25-m4-android.md` complete; previous M3 plan complete
+  and merged locally at `b279cb7`
 - Last commit: see `git log -1`
 - Last verification (M4 whole-branch review fix pass, 2026-12-28):
   `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
@@ -43,13 +43,10 @@ Last updated: 2026-12-28
 
 ## Next action
 
-M4 final verification and review on branch `m4-android`: run fresh-context read-only
-reviewer over the whole branch (vault transfer atomicity, plugin path/share safety, ZIP
-correctness, permissions/offline, mobile UI/state, reminder scheduling, test gaps); fix
-High/Medium and inexpensive valid Lows test-first in one follow-up commit if needed; rerun
-final gate; fast-forward merge `m4-android` to `main`; record merge in this ledger; rerun
-gate on `main`; delete the merged branch. Nothing is pushed and no remote exists; ask
-before any push/remote/release.
+Write the M5 Release implementation plan from `docs/milestones.md` and `docs/design.md`
+(app name check, release channels, packaging/signing, remaining acceptance), then execute
+it task by task. Nothing is pushed and no remote exists; ask before any push/remote/
+release or destructive command.
 Android toolchain installed locally under `$HOME/Android` (SDK cmdline-tools 24.0,
 platform 37.0, build-tools 37.0.0, NDK 29.0.14206865, emulator, system image
 `android-36;default;x86_64`, Temurin JDK 21) and `$HOME/.cargo`/`$HOME/.rustup` (rustup
@@ -70,6 +67,12 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-28: merged `m4-android` into `main` locally (fast-forward `0f33f31..1f54b45`,
+  includes Tasks 1–6 and review fix commit `1f54b45`), reran the full direct-equivalent
+  gate on `main` (fmt, offline, docs, svelte-check 0/0, 131 frontend tests/14 files,
+  Vite build, workspace clippy clean, cargo test workspace app 55 unit + 1 acceptance,
+  CLI 6, core 55, evidence 22, app + CLI builds), recorded this ledger commit and deleted
+  the merged feature branch. Nothing pushed; no remote exists.
 - 2026-12-28: M4 whole-branch review fix pass (test-first, one follow-up commit):
   scoped FileProvider to `cache/incoming/` and `cache/share/` and rejected sharing
   outside `cache/share`; added `Vault::open_read_only` and read-only candidate
