@@ -222,6 +222,15 @@ impl Vault {
         Ok(Vault { conn })
     }
 
+    /// Open a vault for verification without write access or journal-mode changes.
+    /// Used for validating imported copies without mutating the candidate file.
+    pub fn open_read_only(path: &Path) -> Result<Vault, VaultError> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|err| map_open_error(path, err))?;
+        validate_schema(&conn)?;
+        Ok(Vault { conn })
+    }
+
     fn meta(&self, key: &str) -> Result<String, VaultError> {
         self.conn
             .query_row("SELECT value FROM meta WHERE key=?1", params![key], |row| {

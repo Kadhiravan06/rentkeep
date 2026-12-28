@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- FileProvider exposes only the app cache (incoming picks and share exports). -->
-    <cache-path name="cache" path="." />
+    <!-- FileProvider exposes only the app-cache incoming pick drafts (camera output)
+         and generated share exports, not other cache files. -->
+    <cache-path name="incoming" path="incoming/" />
+    <cache-path name="share" path="share/" />
 </paths>

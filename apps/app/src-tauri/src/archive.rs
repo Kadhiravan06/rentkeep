@@ -2,7 +2,7 @@
 //! No compression and fixed timestamps keep output stable and dependency-free.
 
 use crate::error::AppError;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -35,8 +35,7 @@ pub fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn crc32_reader(reader: &mut impl Read) -> io::Result<(u32, u64)> {
-    // Compute CRC in one streaming pass without keeping the file in memory.
+fn crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
     for (index, slot) in table.iter_mut().enumerate() {
         let mut value = index as u32;
@@ -49,6 +48,12 @@ fn crc32_reader(reader: &mut impl Read) -> io::Result<(u32, u64)> {
         }
         *slot = value;
     }
+    table
+}
+
+fn crc32_reader(reader: &mut impl Read) -> io::Result<(u32, u64)> {
+    // Compute CRC in one streaming pass without keeping the file in memory.
+    let table = crc_table();
     let mut crc = 0xFFFF_FFFFu32;
     let mut total = 0u64;
     let mut buffer = [0u8; 64 * 1024];
@@ -57,6 +62,27 @@ fn crc32_reader(reader: &mut impl Read) -> io::Result<(u32, u64)> {
         if read == 0 {
             break;
         }
+        total += read as u64;
+        for &byte in &buffer[..read] {
+            crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
+        }
+    }
+    Ok((!crc, total))
+}
+
+/// Copy `reader` into `writer` exactly once while computing the size and CRC of the
+/// bytes actually written, closing the read/compute/copy race for stored entries.
+fn copy_with_crc(reader: &mut impl Read, writer: &mut impl Write) -> io::Result<(u32, u64)> {
+    let table = crc_table();
+    let mut crc = 0xFFFF_FFFFu32;
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        writer.write_all(&buffer[..read])?;
         total += read as u64;
         for &byte in &buffer[..read] {
             crc = table[((crc ^ byte as u32) & 0xFF) as usize] ^ (crc >> 8);
@@ -173,16 +199,15 @@ fn write_archive(target: &Path, entries: &BTreeMap<String, PathBuf>) -> Result<(
         let mut offset = 0u64;
         for (name, path) in entries {
             let name_bytes = name.as_bytes().to_vec();
-            let mut source = File::open(path)?;
-            let (crc, size) = crc32_reader(&mut source)?;
-            if size > u32::MAX as u64 {
-                return Err(archive_err(format!("archive entry is too large: {name}")));
-            }
             if name_bytes.len() > u16::MAX as usize {
                 return Err(archive_err("archive entry name is too long"));
             }
             if offset > u32::MAX as u64 {
                 return Err(archive_err("archive is too large for ZIP"));
+            }
+            let header_offset = writer.stream_position().map_err(AppError::Io)?;
+            if header_offset != offset {
+                return Err(archive_err("archive offset tracking error"));
             }
             write_u32(&mut writer, LOCAL_HEADER_SIG)?;
             write_u16(&mut writer, VERSION_NEEDED)?;
@@ -190,28 +215,35 @@ fn write_archive(target: &Path, entries: &BTreeMap<String, PathBuf>) -> Result<(
             write_u16(&mut writer, METHOD_STORED)?;
             write_u16(&mut writer, DOS_TIME)?;
             write_u16(&mut writer, DOS_DATE)?;
-            write_u32(&mut writer, crc)?;
-            write_u32(&mut writer, size as u32)?;
-            write_u32(&mut writer, size as u32)?;
+            // Placeholder CRC/size fields are patched after the single copy pass.
+            write_u32(&mut writer, 0)?;
+            write_u32(&mut writer, 0)?;
+            write_u32(&mut writer, 0)?;
             write_u16(&mut writer, name_bytes.len() as u16)?;
             write_u16(&mut writer, 0)?;
             writer.write_all(&name_bytes)?;
-            source.seek(SeekFrom::Start(0))?;
-            let copied = io::copy(&mut source, &mut writer)?;
-            if copied != size {
-                return Err(archive_err(format!(
-                    "archive entry changed while reading: {name}"
-                )));
+            let mut source = File::open(path)?;
+            let (crc, size) = copy_with_crc(&mut source, &mut writer)?;
+            if size > u32::MAX as u64 {
+                return Err(archive_err(format!("archive entry is too large: {name}")));
             }
-            central.push(CentralRecord {
+            writer.flush()?;
+            let end_offset = writer.stream_position().map_err(AppError::Io)?;
+            writer.seek(SeekFrom::Start(header_offset + 14))?;
+            write_u32(&mut writer, crc)?;
+            write_u32(&mut writer, size as u32)?;
+            write_u32(&mut writer, size as u32)?;
+            writer.seek(SeekFrom::Start(end_offset))?;
+            let record = CentralRecord {
                 name: name_bytes,
                 crc,
                 size: size as u32,
                 offset: offset as u32,
-            });
+            };
             offset = offset
-                .checked_add(30 + central.last().unwrap().name.len() as u64 + size)
+                .checked_add(30 + record.name.len() as u64 + size)
                 .ok_or_else(|| archive_err("archive size overflow"))?;
+            central.push(record);
         }
         let central_offset = offset;
         for record in &central {
@@ -254,6 +286,7 @@ fn write_archive(target: &Path, entries: &BTreeMap<String, PathBuf>) -> Result<(
             .into_inner()
             .map_err(|err| AppError::Io(err.into_error()))?;
         file.sync_all()?;
+        verify_archive_file(&temp_path, entries)?;
         Ok(())
     })();
     if let Err(err) = result {
@@ -263,6 +296,146 @@ fn write_archive(target: &Path, entries: &BTreeMap<String, PathBuf>) -> Result<(
     if let Err(err) = fs::rename(&temp_path, target) {
         let _ = fs::remove_file(&temp_path);
         return Err(err.into());
+    }
+    sync_parent_dir(target)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> Result<(), AppError> {
+    Ok(())
+}
+
+/// Re-open a just-written archive and check that every expected entry is present
+/// exactly once, stored uncompressed, with local/central headers and CRC consistent
+/// with the bytes on disk. Fails closed before the archive is moved into place.
+fn verify_archive_file(path: &Path, expected: &BTreeMap<String, PathBuf>) -> Result<(), AppError> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    if length < 22 {
+        return Err(archive_err("archive verification failed: file too short"));
+    }
+    file.seek(SeekFrom::End(-22))?;
+    let mut eocd = [0u8; 22];
+    file.read_exact(&mut eocd)?;
+    if u32::from_le_bytes(eocd[0..4].try_into().unwrap()) != EOCD_SIG {
+        return Err(archive_err("archive verification failed: missing EOCD"));
+    }
+    if u16::from_le_bytes(eocd[20..22].try_into().unwrap()) != 0 {
+        return Err(archive_err(
+            "archive verification failed: unexpected comment",
+        ));
+    }
+    let total = u16::from_le_bytes(eocd[10..12].try_into().unwrap()) as usize;
+    let central_size = u32::from_le_bytes(eocd[12..16].try_into().unwrap()) as u64;
+    let central_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as u64;
+    if total != expected.len()
+        || central_offset + central_size != length - 22
+        || u16::from_le_bytes(eocd[8..10].try_into().unwrap()) as usize != total
+    {
+        return Err(archive_err(
+            "archive verification failed: central directory summary mismatch",
+        ));
+    }
+    file.seek(SeekFrom::Start(central_offset))?;
+    let mut seen = BTreeSet::new();
+    for index in 0..total {
+        let mut fixed = [0u8; 46];
+        file.read_exact(&mut fixed)?;
+        if u32::from_le_bytes(fixed[0..4].try_into().unwrap()) != CENTRAL_HEADER_SIG {
+            return Err(archive_err(format!(
+                "archive verification failed: bad central record {index}"
+            )));
+        }
+        let flags = u16::from_le_bytes(fixed[8..10].try_into().unwrap());
+        let method = u16::from_le_bytes(fixed[10..12].try_into().unwrap());
+        let crc = u32::from_le_bytes(fixed[16..20].try_into().unwrap());
+        let size = u32::from_le_bytes(fixed[20..24].try_into().unwrap());
+        if method != METHOD_STORED || flags != FLAG_UTF8 {
+            return Err(archive_err(format!(
+                "archive verification failed: unsupported entry format at {index}"
+            )));
+        }
+        let name_len = u16::from_le_bytes(fixed[28..30].try_into().unwrap()) as usize;
+        let extra_len = u16::from_le_bytes(fixed[30..32].try_into().unwrap()) as usize;
+        let comment_len = u16::from_le_bytes(fixed[32..34].try_into().unwrap()) as usize;
+        let local_offset = u32::from_le_bytes(fixed[42..46].try_into().unwrap()) as u64;
+        let mut name_bytes = vec![0u8; name_len];
+        file.read_exact(&mut name_bytes)?;
+        let name = String::from_utf8(name_bytes)
+            .map_err(|_| archive_err("archive verification failed: non-UTF-8 name"))?;
+        if !expected.contains_key(&name) || !seen.insert(name.clone()) {
+            return Err(archive_err(format!(
+                "archive verification failed: unexpected entry {name}"
+            )));
+        }
+        let resume = file
+            .stream_position()
+            .map_err(AppError::Io)?
+            .checked_add((extra_len + comment_len) as u64)
+            .ok_or_else(|| archive_err("archive verification failed: offset overflow"))?;
+        if local_offset + 30 > length {
+            return Err(archive_err(format!(
+                "archive verification failed: entry offset out of range for {name}"
+            )));
+        }
+        file.seek(SeekFrom::Start(local_offset))?;
+        let mut local = [0u8; 30];
+        file.read_exact(&mut local)?;
+        if u32::from_le_bytes(local[0..4].try_into().unwrap()) != LOCAL_HEADER_SIG {
+            return Err(archive_err(format!(
+                "archive verification failed: bad local header for {name}"
+            )));
+        }
+        let local_flags = u16::from_le_bytes(local[6..8].try_into().unwrap());
+        let local_method = u16::from_le_bytes(local[8..10].try_into().unwrap());
+        let local_crc = u32::from_le_bytes(local[14..18].try_into().unwrap());
+        let local_size = u32::from_le_bytes(local[22..26].try_into().unwrap());
+        let local_name_len = u16::from_le_bytes(local[26..28].try_into().unwrap()) as usize;
+        let local_extra_len = u16::from_le_bytes(local[28..30].try_into().unwrap()) as usize;
+        if local_flags != flags || local_method != method || local_crc != crc || local_size != size
+        {
+            return Err(archive_err(format!(
+                "archive verification failed: header mismatch for {name}"
+            )));
+        }
+        let mut local_name = vec![0u8; local_name_len];
+        file.read_exact(&mut local_name)?;
+        if local_name != name.as_bytes() {
+            return Err(archive_err(format!(
+                "archive verification failed: name mismatch for {name}"
+            )));
+        }
+        let data_start = local_offset + 30 + local_name_len as u64 + local_extra_len as u64;
+        if data_start + size as u64 > length {
+            return Err(archive_err(format!(
+                "archive verification failed: data out of range for {name}"
+            )));
+        }
+        file.seek(SeekFrom::Start(data_start))?;
+        let mut limited = (&mut file).take(size as u64);
+        let (computed, read) = crc32_reader(&mut limited)?;
+        if read != size as u64 || computed != crc {
+            return Err(archive_err(format!(
+                "archive verification failed: CRC mismatch for {name}"
+            )));
+        }
+        file.seek(SeekFrom::Start(resume))?;
+    }
+    if seen.len() != expected.len() {
+        return Err(archive_err(
+            "archive verification failed: missing expected entries",
+        ));
     }
     Ok(())
 }
@@ -514,6 +687,36 @@ mod tests {
             zip_directory(&target_dir, &zip),
             Err(AppError::Archive(_))
         ));
+    }
+
+    #[test]
+    fn verifies_written_archive_and_rejects_corrupted_crc() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        write_file(&src, "a.txt", b"world");
+        write_file(&src, "nested/b.bin", b"hello");
+        let zip = dir.path().join("out.zip");
+        zip_directory(&src, &zip).unwrap();
+        let mut expected = BTreeMap::new();
+        for name in ["a.txt", "nested/b.bin"] {
+            expected.insert(name.to_string(), src.join(name));
+        }
+        verify_archive_file(&zip, &expected).unwrap();
+
+        // Flip one data byte without changing lengths: CRC verification must fail.
+        let mut bytes = fs::read(&zip).unwrap();
+        let pos = bytes
+            .windows(5)
+            .position(|window| window == b"world")
+            .expect("entry data in archive");
+        bytes[pos] ^= 0xFF;
+        let corrupt = dir.path().join("corrupt.zip");
+        fs::write(&corrupt, bytes).unwrap();
+        match verify_archive_file(&corrupt, &expected) {
+            Err(AppError::Archive(msg)) => assert!(msg.contains("CRC mismatch"), "msg: {msg}"),
+            other => panic!("expected CRC mismatch, got {other:?}"),
+        }
     }
 
     #[test]

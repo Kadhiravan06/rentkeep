@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { inspectMedia, pickMediaSource } from '../lib/api';
+  import { onDestroy } from 'svelte';
+  import { discardIncomingFile, inspectMedia, pickMediaSource } from '../lib/api';
   import { pickMediaPaths } from '../lib/dialogs';
   import { ENTRY_KINDS, kindLabel } from '../lib/filters';
   import { datetimeLocalToMs, formatBytes, msToDatetimeLocal } from '../lib/time';
@@ -38,25 +39,53 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
   let picking = $state(false);
+  let destroyed = false;
+
+  const MAX_ENTRY_PHOTOS = 20;
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
   }
 
+  function discardPaths(paths: string[]): void {
+    if (!mobile) {
+      return;
+    }
+    for (const path of paths) {
+      void Promise.resolve(discardIncomingFile(path)).catch(() => {
+        // best-effort cleanup of app-cache drafts
+      });
+    }
+  }
+
+  function discardUnusedPicked(paths: string[]): void {
+    const existing = new Set(drafts.map((draft) => draft.path));
+    discardPaths(paths.filter((path) => !existing.has(path)));
+  }
+
   async function handlePickPhotos(source?: MobileMediaSource): Promise<void> {
-    if (picking) {
+    if (picking || readOnly) {
       return;
     }
     picking = true;
     error = null;
+    let picked: string[] = [];
     try {
-      const paths = source
+      picked = source
         ? await pickMediaSource(source)
         : await pickMediaPaths();
-      if (paths.length === 0) {
+      if (picked.length === 0) {
         return;
       }
-      const inspected = await inspectMedia(paths);
+      if (destroyed) {
+        discardUnusedPicked(picked);
+        return;
+      }
+      const inspected = await inspectMedia(picked);
+      if (destroyed) {
+        discardUnusedPicked(picked);
+        return;
+      }
       const seen = new Set(drafts.map((d) => d.path));
       const fresh = inspected.filter((d) => {
         if (seen.has(d.path)) {
@@ -65,6 +94,11 @@
         seen.add(d.path);
         return true;
       });
+      if (drafts.length + fresh.length > MAX_ENTRY_PHOTOS) {
+        discardUnusedPicked(picked);
+        error = `A maximum of ${MAX_ENTRY_PHOTOS} photos can be attached to one entry.`;
+        return;
+      }
       drafts = [...drafts, ...fresh];
       if (occurredAt.trim() === '') {
         const withExif = drafts.find((d) => d.exifCapturedAt !== null);
@@ -74,18 +108,40 @@
         }
       }
     } catch (err) {
+      discardUnusedPicked(picked);
       error = messageOf(err);
     } finally {
-      picking = false;
+      if (!destroyed) {
+        picking = false;
+      }
     }
   }
 
   function removeDraft(path: string): void {
     drafts = drafts.filter((d) => d.path !== path);
+    discardPaths([path]);
   }
+
+  function handleCancel(): void {
+    if (busy || picking) {
+      return;
+    }
+    const paths = drafts.map((d) => d.path);
+    drafts = [];
+    discardPaths(paths);
+    oncancel();
+  }
+
+  onDestroy(() => {
+    destroyed = true;
+    discardPaths(drafts.map((d) => d.path));
+  });
 
   async function handleSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
+    if (busy || picking || readOnly) {
+      return;
+    }
     error = null;
     const trimmedTitle = title.trim();
     if (trimmedTitle === '') {
@@ -102,6 +158,7 @@
     }
     busy = true;
     try {
+      const paths = drafts.map((d) => d.path);
       await onsubmit({
         kind,
         roomId: room || null,
@@ -109,8 +166,10 @@
         body,
         occurredAt: occurred,
         supersedesId: supersedes || null,
-        mediaPaths: drafts.map((d) => d.path),
+        mediaPaths: paths,
       });
+      drafts = [];
+      discardPaths(paths);
     } catch (err) {
       error = messageOf(err);
     } finally {
@@ -212,7 +271,7 @@
                 type="button"
                 aria-label={`Remove ${draft.filename ?? draft.path}`}
                 onclick={() => removeDraft(draft.path)}
-                disabled={readOnly}
+                disabled={readOnly || busy || picking}
               >
                 Remove
               </button>
@@ -228,7 +287,7 @@
   {/if}
 
   <div class="form-actions">
-    <button type="submit" class="primary" disabled={readOnly || busy}>Save entry</button>
-    <button type="button" onclick={() => oncancel()} disabled={busy}>Cancel</button>
+    <button type="submit" class="primary" disabled={readOnly || busy || picking}>Save entry</button>
+    <button type="button" onclick={() => handleCancel()} disabled={busy || picking}>Cancel</button>
   </div>
 </form>

@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.svelte';
 
@@ -28,6 +28,7 @@ vi.mock('./lib/api', () => ({
   exportVaultCopy: vi.fn(),
   exportEvidencePackShare: vi.fn(),
   shareFile: vi.fn(),
+  discardIncomingFile: vi.fn(),
 }));
 
 vi.mock('./lib/dialogs', () => ({
@@ -41,6 +42,8 @@ vi.mock('./lib/notifications', () => ({
   NOTIFY_INTERVAL_MS: 30_000,
   dispatchDueReminders: vi.fn(),
   syncScheduledReminders: vi.fn(),
+  loadReminderMarkers: vi.fn(),
+  saveReminderMarkers: vi.fn(),
 }));
 
 import * as api from './lib/api';
@@ -62,6 +65,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(notifications.dispatchDueReminders).mockResolvedValue([]);
   vi.mocked(notifications.syncScheduledReminders).mockResolvedValue([]);
+  vi.mocked(notifications.loadReminderMarkers).mockReturnValue({});
+  vi.mocked(notifications.saveReminderMarkers).mockImplementation(() => {});
   vi.mocked(api.platformInfo).mockResolvedValue(makePlatformInfo());
   localStorage.clear();
 });
@@ -869,6 +874,50 @@ describe('App mobile flows', () => {
     ).toBe(false);
   });
 
+  it('returns to the gate when import fails and the reopened session is gone', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(api.importLiveVault).mockRejectedValue(
+      new Error('could not reopen imported vault'),
+    );
+    vi.mocked(api.verifyVault).mockRejectedValue(new Error('no vault is open'));
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await fireEvent.click(screen.getByRole('button', { name: 'Import vault copy' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Open live vault' })).toBeTruthy();
+    });
+    expect(screen.queryByText(LIVE_PATH)).toBeNull();
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('could not reopen imported vault');
+  });
+
+  it('disables vault-copy export when the vault is read-only', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    vi.mocked(api.openLiveVault).mockResolvedValue(
+      mobileSnapshot({
+        info: {
+          readOnly: true,
+          verification: makeVerification({
+            ok: false,
+            failureSeq: 1,
+            failureReason: 'entry hash does not match payload',
+          }),
+        },
+      }),
+    );
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    const button = screen.getByRole('button', {
+      name: 'Export vault copy',
+    }) as HTMLButtonElement;
+    expect(button.disabled).toBe(true);
+    await fireEvent.click(button);
+    expect(api.exportVaultCopy).not.toHaveBeenCalled();
+    expect(api.shareFile).not.toHaveBeenCalled();
+  });
+
   it('exports a mobile evidence pack ZIP and opens the share sheet', async () => {
     vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
     vi.mocked(api.openLiveVault).mockResolvedValue(mobileSnapshot());
@@ -991,6 +1040,78 @@ describe('App mobile flows', () => {
     expect(screen.getByRole('button', { name: 'Add photos' })).toBeTruthy();
   });
 
+  it('loads and clears persisted per-vault markers on complete, delete and update', async () => {
+    vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
+    const dueAt = 1_700_000_000_000;
+    const reminders = [
+      makeReminder({ id: 'complete-r', title: 'Complete me', dueAt }),
+      makeReminder({ id: 'delete-r', title: 'Delete me', dueAt }),
+      makeReminder({ id: 'update-r', title: 'Update me', dueAt }),
+    ];
+    const snapshot = mobileSnapshot({ reminders });
+    vi.mocked(api.openLiveVault).mockResolvedValue(snapshot);
+    const loaded = { 'complete-r': dueAt, 'delete-r': dueAt, 'update-r': dueAt };
+    const saved: Record<string, number>[] = [];
+    vi.mocked(notifications.loadReminderMarkers).mockReturnValue(loaded);
+    vi.mocked(notifications.saveReminderMarkers).mockImplementation((_vaultId, markers) => {
+      saved.push({ ...markers });
+    });
+    vi.mocked(api.completeReminder).mockResolvedValue(
+      mobileSnapshot({
+        reminders: [
+          { ...reminders[0], completedAt: Date.now() },
+          reminders[1],
+          reminders[2],
+        ],
+      }),
+    );
+    vi.mocked(api.deleteReminder).mockResolvedValue(
+      mobileSnapshot({
+        reminders: [{ ...reminders[0], completedAt: Date.now() }, reminders[2]],
+      }),
+    );
+    vi.mocked(api.updateReminder).mockResolvedValue(
+      mobileSnapshot({
+        reminders: [
+          { ...reminders[0], completedAt: Date.now() },
+          { ...reminders[2], dueAt: dueAt + 5_000 },
+        ],
+      }),
+    );
+    render(App);
+    await screen.findByText(LIVE_PATH);
+    await waitFor(() => {
+      expect(notifications.loadReminderMarkers).toHaveBeenCalledWith('vault-mobile');
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Reminders' }));
+    await screen.findByText('Complete me');
+    const row = (title: string) => screen.getByText(title).closest('li') as HTMLElement;
+    await fireEvent.click(within(row('Complete me')).getByRole('button', { name: 'Complete' }));
+    await waitFor(() => {
+      expect(
+        saved.some(
+          (m) => !('complete-r' in m) && 'delete-r' in m && 'update-r' in m,
+        ),
+      ).toBe(true);
+    });
+    await fireEvent.click(within(row('Delete me')).getByRole('button', { name: 'Delete' }));
+    await waitFor(() => {
+      expect(
+        saved.some(
+          (m) => !('complete-r' in m) && !('delete-r' in m) && 'update-r' in m,
+        ),
+      ).toBe(true);
+    });
+    await fireEvent.click(within(row('Update me')).getByRole('button', { name: 'Edit' }));
+    const dueInput = screen.getByLabelText('Due at') as HTMLInputElement;
+    await fireEvent.input(dueInput, { target: { value: '2026-12-25T10:00' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await waitFor(() => {
+      expect(api.updateReminder).toHaveBeenCalled();
+      expect(saved.some((m) => !('update-r' in m))).toBe(true);
+    });
+  });
+
   it('schedules future mobile reminders once per change and skips duplicate dispatch', async () => {
     vi.mocked(api.platformInfo).mockResolvedValue(mobilePlatform(true));
     const dueAt = Date.now() + 60_000;
@@ -1009,7 +1130,17 @@ describe('App mobile flows', () => {
     await waitFor(() => {
       expect(sync).toHaveBeenCalledTimes(1);
     });
-    expect(sync).toHaveBeenCalledWith([futureReminder], expect.any(Number));
+    expect(sync).toHaveBeenCalledWith(
+      [futureReminder],
+      expect.any(Number),
+      expect.any(Object),
+    );
+    await waitFor(() => {
+      expect(notifications.saveReminderMarkers).toHaveBeenCalledWith(
+        'vault-mobile',
+        expect.objectContaining({ 'future-r': dueAt }),
+      );
+    });
     await waitFor(() => {
       const reverify = screen.getByRole('button', {
         name: 'Re-verify',
@@ -1026,8 +1157,8 @@ describe('App mobile flows', () => {
       expect(dispatch.mock.calls.length).toBeGreaterThan(dispatchCallsBefore);
     });
     expect(sync).toHaveBeenCalledTimes(1);
-    const notified = dispatch.mock.calls[dispatch.mock.calls.length - 1]?.[2];
-    expect(notified?.has('future-r')).toBe(true);
+    const markers = dispatch.mock.calls[dispatch.mock.calls.length - 1]?.[2];
+    expect(markers?.['future-r']).toBe(dueAt);
     await waitFor(() => {
       expect(
         (screen.getByRole('button', { name: 'Re-verify' }) as HTMLButtonElement)

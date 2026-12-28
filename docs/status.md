@@ -5,14 +5,22 @@ Last updated: 2026-12-28
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Tasks 1–6 complete (Android project/offline posture, transfer/archive backend,
-  Kotlin plugin + mobile commands, mobile vault/capture/share UI, Android scheduled
-  reminders, docs + release APK + emulator acceptance); final whole-branch review, fix
-  pass if needed, fast-forward merge to `main`, ledger update and gate on `main` remain
+- Task: M4 Tasks 1–6 complete and whole-branch review fix pass complete (High/Medium
+  and inexpensive valid Lows fixed test-first); release APK rebuilt and smoke-checked;
+  fast-forward merge to `main`, ledger update and gate on `main` remain
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
 - Last commit: see `git log -1`
-- Last verification (M4 Task 6): `cargo fmt --all -- --check` clean;
+- Last verification (M4 whole-branch review fix pass, 2026-12-28):
+  `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
+  `./scripts/check-docs.sh` → `docs ok`; `npm --prefix apps/app run check` → 0 errors/
+  0 warnings; `npm --prefix apps/app run test` → 131 passed across 14 files;
+  `npm --prefix apps/app run build` succeeded; `cargo clippy --workspace --all-targets
+  -- -D warnings` clean; `cargo test --workspace` → app 55 unit + 1 acceptance, CLI 3
+  verify_vault + 3 verify_pack, core 55, evidence 22, all green; `cargo build -p
+  tenant-evidence-app` and `cargo build -p tenant-evidence-cli` succeeded. Release APK
+  rebuilt with the review fixes, signed with debug keystore for emulator smoke check.
+- Earlier M4 Task 6 verification: `cargo fmt --all -- --check` clean;
   `./scripts/check-offline.sh` → `offline ok`; `./scripts/check-docs.sh` → `docs ok`;
   `npm --prefix apps/app run check` → 0 errors/0 warnings; `npm --prefix apps/app run
   test` → 116 passed across 14 files; `npm --prefix apps/app run build` succeeded;
@@ -62,6 +70,35 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Completed
 
+- 2026-12-28: M4 whole-branch review fix pass (test-first, one follow-up commit):
+  scoped FileProvider to `cache/incoming/` and `cache/share/` and rejected sharing
+  outside `cache/share`; added `Vault::open_read_only` and read-only candidate
+  validation/byte preservation for imports; reject WAL-mode headers and
+  `-wal`/`-shm`/`-journal` sidecars without touching live/candidate files; clean up
+  incoming candidates on every path including session-lock errors; injectable
+  post-rename reopen failure clears the stale session while preserving the replaced
+  live file; gate export copies via `ensure_export_allowed` and re-verify copies
+  read-only; single-pass CRC ZIP copy with post-write structure/header/CRC verification
+  and file/parent fsync; startup/sweep cleanup of stale `incoming/`+`share/` cache;
+  platform guards for desktop-only path commands and Android media-path containment;
+  Kotlin pending-photo cleanup; `discard_incoming_file` command and `AddEntryForm`
+  20-photo cumulative cap + draft discard on remove/cancel/save/inspect
+  failure/unmount/late picker with picking guards; persisted per-vault reminder
+  markers (id+dueAt) with serialized, awaited, per-reminder-failure-safe dispatch,
+  permission-denial handling and App reload duplicate suppression; marker clearing on
+  update/complete/delete/close; App read-only vault-copy disable and stale-snapshot
+  recovery after post-import `NoVaultOpen`; `check-offline.sh` rejects any release
+  manifest permission declaration. Docs updated (`architecture.md`,
+  `manual-test-m4.md`). Full gate green: fmt, offline, docs, svelte-check 0/0, 131
+  frontend tests/14 files, Vite build, clippy clean, cargo test workspace (app 55 unit
+  + 1 acceptance, CLI 6, core 55, evidence 22), app + CLI builds. Release APK rebuilt
+  and reinstalled on emulator (permissions unchanged: only boot/wake/notifications/
+  dynamic receiver, no `INTERNET`); post-fix smoke check: app launched on existing
+  2-entry vault, startup sweep emptied stale `incoming/`+`share/`, Export vault copy
+  wrote `cache/share/tenant-evidence-vault-c3eaaf68.sqlite3`, auto-verified copy was
+  byte-identical to the live vault and passed desktop `verify-vault` (head
+  `e51f7c69...`), share chooser opened (scoped FileProvider), and force-stop/relaunch
+  swept the exported share file.
 - 2026-12-28: M4 Task 6 — docs, release APK and emulator acceptance: added
   `docs/manual-test-m4.md` (toolchain/build/signing, permission + offline audit, mobile
   walkthrough, transfer/tamper/read-only/airplane steps, observed results §7), updated

@@ -325,5 +325,18 @@ signed with the host debug keystore only for emulator install
 - **Emulator note:** after one cold boot the first WebView launch rendered blank until
   force-stop/relaunch; subsequent launches loaded normally. `uiautomator` does not expose
   the WebView DOM, so UI steps were driven with `adb shell input` and screenshots.
+- **Whole-branch review follow-up (2026-12-28):** fixed without changing the recorded
+  acceptance flows: FileProvider is scoped to `incoming/` and `share/` only, and
+  `share_file`/Rust paths reject anything else; import rejects WAL headers/sidecars and
+  validates candidates read-only without mutating bytes, cleans incoming candidates on
+  all paths (including session-lock errors and post-rename reopen failures, which clear
+  the stale session); export copies are gated/re-verified read-only; ZIP writes are
+  single-pass CRC-copied and post-write verified with parent fsync; mobile cache drafts
+  are discarded on cancel/remove/save/failure/unmount/late picker and capped at 20;
+  startup sweeps stale incoming/share cache; reminders use persisted per-vault
+  id+dueAt markers with serialized, awaited sends and restart duplicate suppression;
+  `check-offline.sh` rejects any release permission declaration. Full direct-equivalent
+  gate rerun green (see `docs/status.md`); release APK rebuilt and reinstalled on the
+  emulator for a post-fix launch/share smoke check.
 
 See `docs/status.md` for the concise ledger entry.

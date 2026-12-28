@@ -5,9 +5,10 @@ vi.mock('../lib/dialogs', () => ({ pickMediaPaths: vi.fn() }));
 vi.mock('../lib/api', () => ({
   inspectMedia: vi.fn(),
   pickMediaSource: vi.fn(),
+  discardIncomingFile: vi.fn(),
 }));
 
-import { inspectMedia, pickMediaSource } from '../lib/api';
+import { discardIncomingFile, inspectMedia, pickMediaSource } from '../lib/api';
 import { pickMediaPaths } from '../lib/dialogs';
 import AddEntryForm from './AddEntryForm.svelte';
 import { makeEntry, makeRoom } from '../lib/test-fixtures';
@@ -17,6 +18,7 @@ import type { MediaDraft } from '../lib/types';
 const mockPick = vi.mocked(pickMediaPaths);
 const mockPickSource = vi.mocked(pickMediaSource);
 const mockInspect = vi.mocked(inspectMedia);
+const mockDiscard = vi.mocked(discardIncomingFile);
 
 const rooms = [makeRoom({ id: 'room-1', name: 'Kitchen' })];
 const entries = [makeEntry({ id: 'entry-prior', seq: 1, title: 'Move-in' })];
@@ -36,6 +38,7 @@ function draft(overrides: Partial<MediaDraft> = {}): MediaDraft {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mockDiscard.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -379,5 +382,140 @@ describe('AddEntryForm', () => {
     expect(
       (screen.getByRole('button', { name: 'Add photos' }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it('discards mobile cache drafts on remove, cancel, successful save, inspect failure and unmount', async () => {
+    const paths = ['/cache/incoming/a.jpg', '/cache/incoming/b.jpg'];
+    mockPickSource
+      .mockResolvedValueOnce([paths[0]])
+      .mockResolvedValueOnce([paths[1]])
+      .mockResolvedValueOnce(['/cache/incoming/c.jpg'])
+      .mockResolvedValueOnce(['/cache/incoming/d.jpg']);
+    mockInspect
+      .mockResolvedValueOnce([draft({ path: paths[0], filename: 'a.jpg' })])
+      .mockResolvedValueOnce([draft({ path: paths[1], filename: 'b.jpg' })])
+      .mockResolvedValueOnce([
+        draft({ path: '/cache/incoming/c.jpg', filename: 'c.jpg' }),
+      ])
+      .mockRejectedValueOnce(new Error('unsupported media type'));
+
+    const onsubmit = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      rooms: [],
+      entries: [],
+      readOnly: false,
+      mobile: true,
+      onsubmit,
+      oncancel: vi.fn(),
+    };
+    const view = render(AddEntryForm, { props });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('a.jpg');
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove a.jpg' }));
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith(paths[0]));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('b.jpg');
+    await fireEvent.input(screen.getByLabelText('Title'), {
+      target: { value: 'Saved entry' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Save entry' }));
+    await waitFor(() => expect(onsubmit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith(paths[1]));
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('c.jpg');
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('/cache/incoming/c.jpg'));
+    expect(props.oncancel).toHaveBeenCalledTimes(1);
+
+    mockDiscard.mockClear();
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    expect(await screen.findByText(/unsupported media type/)).toBeTruthy();
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('/cache/incoming/d.jpg'));
+
+    mockPickSource.mockResolvedValueOnce(['/cache/incoming/e.jpg']);
+    mockInspect.mockResolvedValueOnce([
+      draft({ path: '/cache/incoming/e.jpg', filename: 'e.jpg' }),
+    ]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText('e.jpg');
+    mockDiscard.mockClear();
+    view.unmount();
+    await waitFor(() => expect(mockDiscard).toHaveBeenCalledWith('/cache/incoming/e.jpg'));
+  });
+
+  it('discards late picker results after unmount and disables Save/Cancel while picking', async () => {
+    let resolvePick!: (paths: string[]) => void;
+    mockPickSource.mockReturnValueOnce(
+      new Promise<string[]>((resolve) => {
+        resolvePick = resolve;
+      }),
+    );
+    const onsubmit = vi.fn();
+    const oncancel = vi.fn();
+    const view = render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        mobile: true,
+        onsubmit,
+        oncancel,
+      },
+    });
+    await fireEvent.input(screen.getByLabelText('Title'), {
+      target: { value: 'Title' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    const save = screen.getByRole('button', { name: 'Save entry' }) as HTMLButtonElement;
+    const cancel = screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(cancel.disabled).toBe(true);
+    view.unmount();
+    resolvePick(['/cache/incoming/late.jpg']);
+    await waitFor(() =>
+      expect(mockDiscard).toHaveBeenCalledWith('/cache/incoming/late.jpg'),
+    );
+    expect(onsubmit).not.toHaveBeenCalled();
+    expect(oncancel).not.toHaveBeenCalled();
+  });
+
+  it('enforces the 20-photo cap across separate mobile picks and discards excess picks', async () => {
+    const first = Array.from({ length: 12 }, (_, i) => `/cache/incoming/a-${i}.jpg`);
+    const second = Array.from({ length: 9 }, (_, i) => `/cache/incoming/b-${i}.jpg`);
+    mockPickSource
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(second);
+    mockInspect
+      .mockResolvedValueOnce(first.map((path) => draft({ path, filename: path })))
+      .mockResolvedValueOnce(second.map((path) => draft({ path, filename: path })));
+    render(AddEntryForm, {
+      props: {
+        rooms: [],
+        entries: [],
+        readOnly: false,
+        mobile: true,
+        onsubmit: vi.fn(),
+        oncancel: vi.fn(),
+      },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    await screen.findByText(first[11]);
+    await fireEvent.click(screen.getByRole('button', { name: 'Add photos' }));
+    expect(
+      await screen.findByText('A maximum of 20 photos can be attached to one entry.'),
+    ).toBeTruthy();
+    expect(screen.getByText(first[11])).toBeTruthy();
+    expect(screen.queryByText(second[0])).toBeNull();
+    await waitFor(() => {
+      for (const path of second) {
+        expect(mockDiscard).toHaveBeenCalledWith(path);
+      }
+    });
+    for (const path of first) {
+      expect(mockDiscard).not.toHaveBeenCalledWith(path);
+    }
   });
 });

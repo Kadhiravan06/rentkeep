@@ -27,6 +27,7 @@ fn lock_session<'a>(
 
 #[tauri::command(async)]
 fn create_vault(state: State<'_, Mutex<Session>>, path: String) -> Result<VaultSnapshot, String> {
+    mobile::ensure_desktop().map_err(|e| e.to_string())?;
     let mut session = lock_session(&state)?;
     session
         .create_vault(&path, now_ms())
@@ -35,6 +36,7 @@ fn create_vault(state: State<'_, Mutex<Session>>, path: String) -> Result<VaultS
 
 #[tauri::command(async)]
 fn open_vault(state: State<'_, Mutex<Session>>, path: String) -> Result<VaultSnapshot, String> {
+    mobile::ensure_desktop().map_err(|e| e.to_string())?;
     let mut session = lock_session(&state)?;
     session.open_vault(&path).map_err(|e| e.to_string())
 }
@@ -79,8 +81,10 @@ fn delete_room(state: State<'_, Mutex<Session>>, room_id: String) -> Result<Vaul
 #[tauri::command(async)]
 fn append_entry(
     state: State<'_, Mutex<Session>>,
+    paths: State<'_, AppPaths>,
     input: NewEntryInput,
 ) -> Result<VaultSnapshot, String> {
+    mobile::validate_media_paths(&paths, &input.media_paths).map_err(|e| e.to_string())?;
     let mut session = lock_session(&state)?;
     session
         .append_entry(input, now_ms())
@@ -94,7 +98,11 @@ fn get_media(state: State<'_, Mutex<Session>>, sha256: String) -> Result<MediaDa
 }
 
 #[tauri::command(async)]
-fn inspect_media(paths: Vec<String>) -> Result<Vec<MediaDraft>, String> {
+fn inspect_media(
+    app_paths: State<'_, AppPaths>,
+    paths: Vec<String>,
+) -> Result<Vec<MediaDraft>, String> {
+    mobile::validate_media_paths(&app_paths, &paths).map_err(|e| e.to_string())?;
     Session::new()
         .inspect_media(&paths)
         .map_err(|e| e.to_string())
@@ -160,6 +168,7 @@ fn export_evidence_pack(
     export_date: String,
     parent_dir: String,
 ) -> Result<ExportSummaryView, String> {
+    mobile::ensure_desktop().map_err(|e| e.to_string())?;
     let mut session = lock_session(&state)?;
     session
         .export_evidence_pack(&export_date, &parent_dir)
@@ -207,9 +216,12 @@ fn import_live_vault(
         None => return Ok(None),
     };
     let candidate_path = PathBuf::from(&candidate);
-    let result = {
-        let mut session = lock_session(&state)?;
-        session.import_live_vault(&paths.data_dir, &candidate_path)
+    let result = match lock_session(&state) {
+        Ok(mut session) => session.import_live_vault(&paths.data_dir, &candidate_path),
+        Err(message) => {
+            mobile::cleanup_incoming_file(&paths, &candidate_path);
+            return Err(message);
+        }
     };
     mobile::cleanup_incoming_file(&paths, &candidate_path);
     result.map(Some).map_err(|e| e.to_string())
@@ -226,12 +238,18 @@ fn pick_media_source(
 }
 
 #[tauri::command(async)]
+fn discard_incoming_file(paths: State<'_, AppPaths>, path: String) -> Result<(), String> {
+    mobile::ensure_android().map_err(|e| e.to_string())?;
+    mobile::discard_incoming(&paths, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command(async)]
 fn export_vault_copy(
     state: State<'_, Mutex<Session>>,
     paths: State<'_, AppPaths>,
 ) -> Result<VaultCopyView, String> {
     mobile::ensure_android().map_err(|e| e.to_string())?;
-    let session = lock_session(&state)?;
+    let mut session = lock_session(&state)?;
     session
         .export_live_vault_copy(&paths.data_dir, &paths.share_dir())
         .map_err(|e| e.to_string())
@@ -276,7 +294,9 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
-            app.manage(AppPaths::from_roots(data_dir, cache_dir));
+            let paths = AppPaths::from_roots(data_dir, cache_dir);
+            mobile::sweep_stale_cache(&paths);
+            app.manage(paths);
             Ok(())
         })
         .manage(Mutex::new(Session::new()))
@@ -302,6 +322,7 @@ pub fn run() {
             open_live_vault,
             import_live_vault,
             pick_media_source,
+            discard_incoming_file,
             export_vault_copy,
             export_evidence_pack_share,
             share_file

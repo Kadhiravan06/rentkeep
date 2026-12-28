@@ -66,6 +66,69 @@ fn copy_regular_file(source: &Path, dest: &mut File) -> Result<u64, AppError> {
     Ok(copied)
 }
 
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn remove_sqlite_sidecars(path: &Path) {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(sidecar_path(path, suffix));
+    }
+}
+
+fn reject_sqlite_sidecars(source: &Path) -> Result<(), AppError> {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = sidecar_path(source, suffix);
+        if fs::symlink_metadata(&sidecar).is_ok() {
+            return Err(AppError::Mobile(format!(
+                "vault file has an adjacent SQLite {suffix} file; close any program using it and export a vault copy from the app instead"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Reject WAL-mode database headers before SQLite opens them. Rollback journal mode
+/// (the app's vault format) stores 1 in header bytes 18 and 19; WAL stores 2 and can
+/// carry committed rows in a separate `-wal` file that a single-file copy would lose.
+fn reject_wal_mode(path: &Path) -> Result<(), AppError> {
+    use std::io::Read;
+    let mut header = [0u8; 20];
+    let mut file = File::open(path)?;
+    let mut filled = 0;
+    while filled < header.len() {
+        let read = file.read(&mut header[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    if filled >= 20 && &header[..16] == b"SQLite format 3\0" && (header[18] == 2 || header[19] == 2)
+    {
+        return Err(AppError::Mobile(
+            "WAL-mode vault files are not supported; export a vault copy from the app so all committed entries are included".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) -> Result<(), AppError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) -> Result<(), AppError> {
+    Ok(())
+}
+
 fn verification_error_report(reason: String) -> VerificationReport {
     VerificationReport {
         ok: false,
@@ -81,6 +144,8 @@ fn verification_error_report(reason: String) -> VerificationReport {
 
 pub struct Session {
     open: Option<OpenVault>,
+    #[cfg(test)]
+    fail_reopen_after_rename: bool,
 }
 
 /// Current wall-clock time in Unix milliseconds.
@@ -99,7 +164,11 @@ impl Default for Session {
 
 impl Session {
     pub fn new() -> Self {
-        Self { open: None }
+        Self {
+            open: None,
+            #[cfg(test)]
+            fail_reopen_after_rename: false,
+        }
     }
 
     pub fn create_vault(&mut self, path: &str, now_ms: i64) -> Result<VaultSnapshot, AppError> {
@@ -310,6 +379,8 @@ impl Session {
                 "vault file is too large (limit 2 GB)".to_string(),
             ));
         }
+        reject_sqlite_sidecars(candidate_src)?;
+        reject_wal_mode(candidate_src)?;
         ensure_private_dir(data_dir)?;
         let live = Self::live_vault_path(data_dir);
         let (temp, mut temp_file) = create_private_temp(data_dir, "vault-import")?;
@@ -320,21 +391,41 @@ impl Session {
             return Err(err);
         }
         let prepared = (|| -> Result<(), AppError> {
-            let vault = Vault::open(&temp)?;
-            vault.verify()?;
+            reject_wal_mode(&temp)?;
+            // Validate read-only so an imported copy is never rewritten or converted
+            // before verification (a WAL header or journal must not be normalized here).
+            let vault = Vault::open_read_only(&temp)?;
+            let verification = vault.verify()?;
+            let candidate = OpenVault {
+                vault,
+                path: temp.to_string_lossy().into_owned(),
+                verification,
+            };
+            let _ = Self::snapshot_of(&candidate)?;
             // Drop the connection before renaming: an SQLite connection kept
             // open on the temporary path degrades to read-only on later writes.
             Ok(())
         })();
+        remove_sqlite_sidecars(&temp);
         if let Err(err) = prepared {
             let _ = fs::remove_file(&temp);
             return Err(err);
         }
+        remove_sqlite_sidecars(&live);
         if let Err(err) = fs::rename(&temp, &live) {
             let _ = fs::remove_file(&temp);
             return Err(err.into());
         }
+        #[cfg(test)]
+        if self.fail_reopen_after_rename {
+            self.fail_reopen_after_rename = false;
+            self.open = None;
+            return Err(AppError::Mobile(
+                "injected failure while reopening the imported live vault".to_string(),
+            ));
+        }
         let reopened = (|| -> Result<(OpenVault, VaultSnapshot), AppError> {
+            sync_parent_dir(&live)?;
             let vault = Vault::open(&live)?;
             let verification = vault.verify()?;
             let candidate = OpenVault {
@@ -359,10 +450,11 @@ impl Session {
 
     /// Copy the open app-private live vault into `share_dir` for explicit sharing.
     pub fn export_live_vault_copy(
-        &self,
+        &mut self,
         data_dir: &Path,
         share_dir: &Path,
     ) -> Result<VaultCopyView, AppError> {
+        self.ensure_export_allowed()?;
         let open = self.open.as_ref().ok_or(AppError::NoVaultOpen)?;
         let live = Self::live_vault_path(data_dir);
         if open.path != live.to_string_lossy() {
@@ -388,7 +480,21 @@ impl Session {
         let copy_result = copy_regular_file(&live, &mut temp_file);
         drop(temp_file);
         let result = copy_result.and_then(|copied| {
+            let validated = (|| -> Result<(), AppError> {
+                reject_wal_mode(&temp)?;
+                let vault = Vault::open_read_only(&temp)?;
+                let report = vault.verify()?;
+                if !report.ok {
+                    return Err(AppError::Mobile(
+                        "exported vault copy failed verification".to_string(),
+                    ));
+                }
+                Ok(())
+            })();
+            remove_sqlite_sidecars(&temp);
+            validated?;
             fs::rename(&temp, &target)?;
+            sync_parent_dir(&target)?;
             Ok(copied)
         });
         let byte_len = match result {
@@ -1941,6 +2047,112 @@ mod tests {
     }
 
     #[test]
+    fn import_live_vault_post_rename_reopen_failure_clears_session_without_losing_live_file() {
+        let data = tempfile::tempdir().unwrap();
+        let live = Session::live_vault_path(data.path());
+        let mut session = Session::new();
+        session.create_live_vault(data.path(), 1_000).unwrap();
+        let incoming = tempfile::tempdir().unwrap();
+        let candidate = incoming.path().join("incoming.sqlite3");
+        let candidate_id;
+        {
+            let mut vault = Vault::create(&candidate, 5_000).unwrap();
+            candidate_id = vault.vault_id().unwrap();
+            vault.add_room("Imported").unwrap();
+        }
+        let candidate_bytes = std::fs::read(&candidate).unwrap();
+
+        session.fail_reopen_after_rename = true;
+        match session.import_live_vault(data.path(), &candidate) {
+            Err(AppError::Mobile(msg)) => assert!(msg.contains("injected"), "msg: {msg}"),
+            other => panic!("expected injected reopen failure, got {other:?}"),
+        }
+        // The live file was atomically replaced, but the stale session must not pretend
+        // the old vault is still open.
+        assert_eq!(std::fs::read(&live).unwrap(), candidate_bytes);
+        assert!(matches!(session.snapshot(), Err(AppError::NoVaultOpen)));
+        assert!(matches!(session.verify_vault(), Err(AppError::NoVaultOpen)));
+        assert!(matches!(
+            session.export_live_vault_copy(data.path(), &incoming.path().join("share")),
+            Err(AppError::NoVaultOpen)
+        ));
+        assert_no_temp_files(data.path());
+
+        // The recovered live vault can be opened normally afterwards.
+        let snapshot = session.open_live_vault(data.path()).unwrap();
+        assert_eq!(snapshot.info.vault_id, candidate_id);
+        assert_eq!(snapshot.rooms[0].name, "Imported");
+        assert!(!snapshot.info.read_only);
+    }
+
+    #[test]
+    fn import_live_vault_rejects_wal_sidecars_and_unsupported_schema_without_touching_data() {
+        let data = tempfile::tempdir().unwrap();
+        let live = Session::live_vault_path(data.path());
+        let mut session = Session::new();
+        session.create_live_vault(data.path(), 1_000).unwrap();
+        let original_bytes = std::fs::read(&live).unwrap();
+        let incoming = tempfile::tempdir().unwrap();
+
+        // WAL-mode candidate: valid vault, header says WAL; must be rejected as-is.
+        let wal = incoming.path().join("wal.sqlite3");
+        {
+            let _vault = Vault::create(&wal, 5_000).unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(&wal).unwrap();
+            let mode: String = conn
+                .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(mode.to_ascii_lowercase(), "wal");
+        }
+        let wal_bytes = std::fs::read(&wal).unwrap();
+        assert_eq!(wal_bytes.get(18), Some(&2));
+        match session.import_live_vault(data.path(), &wal) {
+            Err(AppError::Mobile(msg)) => assert!(msg.contains("WAL"), "msg: {msg}"),
+            other => panic!("expected WAL rejection, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&wal).unwrap(), wal_bytes);
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+        assert_no_temp_files(data.path());
+
+        // Candidate with an adjacent SQLite sidecar is rejected and the sidecar is kept.
+        let with_sidecar = incoming.path().join("sidecar.sqlite3");
+        std::fs::write(&with_sidecar, {
+            let mut v = Vault::create(&incoming.path().join("make.sqlite3"), 5_000).unwrap();
+            v.add_room("Kitchen").unwrap();
+            drop(v);
+            std::fs::read(incoming.path().join("make.sqlite3")).unwrap()
+        })
+        .unwrap();
+        let sidecar = incoming.path().join("sidecar.sqlite3-wal");
+        std::fs::write(&sidecar, b"wal").unwrap();
+        match session.import_live_vault(data.path(), &with_sidecar) {
+            Err(AppError::Mobile(msg)) => assert!(msg.contains("sidecar") || msg.contains("-wal")),
+            other => panic!("expected sidecar rejection, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"wal");
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+
+        // Unsupported schema version is rejected without replacing the live vault.
+        let schema = incoming.path().join("schema99.sqlite3");
+        {
+            let _vault = Vault::create(&schema, 6_000).unwrap();
+            let conn = rusqlite::Connection::open(&schema).unwrap();
+            conn.execute("UPDATE meta SET value='99' WHERE key='schema_version'", [])
+                .unwrap();
+        }
+        let schema_bytes = std::fs::read(&schema).unwrap();
+        assert!(matches!(
+            session.import_live_vault(data.path(), &schema),
+            Err(AppError::Vault(VaultError::UnsupportedSchema(v))) if v == "99"
+        ));
+        assert_eq!(std::fs::read(&live).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&schema).unwrap(), schema_bytes);
+        assert_no_temp_files(data.path());
+    }
+
+    #[test]
     fn export_live_vault_copy_is_byte_identical_and_deterministic() {
         let data = tempfile::tempdir().unwrap();
         let share = tempfile::tempdir().unwrap();
@@ -2003,6 +2215,20 @@ mod tests {
             Session::new().export_live_vault_copy(data.path(), &share_dir),
             Err(AppError::NoVaultOpen)
         ));
+
+        // A vault with a failed verification is read-only and refuses vault-copy export.
+        {
+            let conn = rusqlite::Connection::open(&live).unwrap();
+            conn.execute("UPDATE entries SET title='Tampered' WHERE seq=1", [])
+                .unwrap();
+        }
+        session.verify_vault().unwrap();
+        let blocked_share = share.path().join("blocked-share");
+        assert!(matches!(
+            session.export_live_vault_copy(data.path(), &blocked_share),
+            Err(AppError::ReadOnly { seq: 1, .. })
+        ));
+        assert!(!blocked_share.exists());
     }
 
     #[test]

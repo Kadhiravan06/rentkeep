@@ -138,6 +138,12 @@ describe('api client', () => {
     });
     mockInvoke.mockClear();
 
+    await api.discardIncomingFile('/cache/incoming/1/a.jpg');
+    expect(mockInvoke).toHaveBeenCalledWith('discard_incoming_file', {
+      path: '/cache/incoming/1/a.jpg',
+    });
+    mockInvoke.mockClear();
+
     await api.exportVaultCopy();
     expect(mockInvoke).toHaveBeenCalledWith('export_vault_copy');
     mockInvoke.mockClear();

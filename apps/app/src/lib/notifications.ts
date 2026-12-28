@@ -6,10 +6,11 @@ import {
   Schedule,
   sendNotification,
 } from '@tauri-apps/plugin-notification';
-import { dueReminders } from './reminders';
+import { dueReminders, type ReminderMarkers } from './reminders';
 import type { ReminderView } from './types';
 
 export const NOTIFY_INTERVAL_MS = 30_000;
+const MARKER_STORAGE_PREFIX = 'tenant-evidence:reminder-markers:';
 
 export async function ensureNotificationPermission(): Promise<boolean> {
   try {
@@ -32,40 +33,121 @@ export function reminderNotificationId(id: string): number {
   return hash & 0x7fffffff;
 }
 
-export async function dispatchDueReminders(
+export function loadReminderMarkers(vaultId: string): ReminderMarkers {
+  const markers: ReminderMarkers = {};
+  try {
+    if (typeof localStorage === 'undefined') {
+      return markers;
+    }
+    const raw = localStorage.getItem(`${MARKER_STORAGE_PREFIX}${vaultId}`);
+    if (!raw) {
+      return markers;
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return markers;
+    }
+    for (const [id, dueAt] of Object.entries(parsed)) {
+      if (typeof dueAt === 'number' && Number.isFinite(dueAt)) {
+        markers[id] = dueAt;
+      }
+    }
+  } catch {
+    return {};
+  }
+  return markers;
+}
+
+export function saveReminderMarkers(vaultId: string, markers: ReminderMarkers): void {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return;
+    }
+    localStorage.setItem(
+      `${MARKER_STORAGE_PREFIX}${vaultId}`,
+      JSON.stringify(markers),
+    );
+  } catch {
+    // storage unavailable or full: dispatch still deduplicates within the session
+  }
+}
+
+function pruneMarkers(markers: ReminderMarkers, reminders: ReminderView[]): void {
+  const current = new Map(reminders.map((reminder) => [reminder.id, reminder.dueAt]));
+  for (const id of Object.keys(markers)) {
+    if (current.get(id) !== markers[id]) {
+      delete markers[id];
+    }
+  }
+}
+
+let notificationChain: Promise<void> = Promise.resolve();
+
+/** Serialize notification plugin operations so dispatch/schedule never interleave. */
+function enqueueNotificationOp<T>(op: () => Promise<T>): Promise<T> {
+  const next = notificationChain.then(op, op);
+  notificationChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+async function performDispatchDueReminders(
   reminders: ReminderView[],
   nowMs: number,
-  notified: Set<string>,
-  getPermission: () => Promise<boolean> = ensureNotificationPermission,
+  markers: ReminderMarkers,
+  getPermission: () => Promise<boolean>,
 ): Promise<string[]> {
-  const due = dueReminders(reminders, nowMs, notified);
+  const due = dueReminders(reminders, nowMs, markers);
   if (due.length === 0) {
     return [];
   }
-  const granted = await getPermission();
+  let granted = false;
+  try {
+    granted = await getPermission();
+  } catch {
+    granted = false;
+  }
   if (!granted) {
     return [];
   }
   const sent: string[] = [];
   for (const reminder of due) {
-    sendNotification({
-      title: 'tenant-evidence reminder',
-      body: reminder.title,
-    });
-    notified.add(reminder.id);
-    sent.push(reminder.id);
+    // Markers are only updated after the plugin confirms delivery; failures stay
+    // unmarked so the next interval can retry.
+    if (markers[reminder.id] === reminder.dueAt) {
+      continue;
+    }
+    try {
+      await sendNotification({
+        title: 'tenant-evidence reminder',
+        body: reminder.title,
+      });
+      markers[reminder.id] = reminder.dueAt;
+      sent.push(reminder.id);
+    } catch {
+      // leave unmarked for retry
+    }
   }
   return sent;
 }
 
-/**
- * Replaces pending scheduled notifications with the current future incomplete reminders.
- * Used on Android, where the OS delivers scheduled reminders even while the app is closed.
- * Past-due reminders stay with `dispatchDueReminders`; failures are best-effort.
- */
-export async function syncScheduledReminders(
+export function dispatchDueReminders(
   reminders: ReminderView[],
   nowMs: number,
+  markers: ReminderMarkers,
+  getPermission: () => Promise<boolean> = ensureNotificationPermission,
+): Promise<string[]> {
+  return enqueueNotificationOp(() =>
+    performDispatchDueReminders(reminders, nowMs, markers, getPermission),
+  );
+}
+
+async function performSyncScheduledReminders(
+  reminders: ReminderView[],
+  nowMs: number,
+  markers: ReminderMarkers,
 ): Promise<string[]> {
   try {
     const future = reminders.filter(
@@ -77,6 +159,7 @@ export async function syncScheduledReminders(
       if (pendingIds.length > 0) {
         await cancel(pendingIds);
       }
+      pruneMarkers(markers, reminders);
       return [];
     }
     if (pendingIds.length > 0) {
@@ -84,20 +167,50 @@ export async function syncScheduledReminders(
     }
     const granted = await ensureNotificationPermission();
     if (!granted) {
+      for (const reminder of future) {
+        if (markers[reminder.id] === reminder.dueAt) {
+          delete markers[reminder.id];
+        }
+      }
+      pruneMarkers(markers, reminders);
       return [];
     }
     const scheduled: string[] = [];
     for (const reminder of future) {
-      sendNotification({
-        id: reminderNotificationId(reminder.id),
-        title: 'tenant-evidence reminder',
-        body: reminder.title,
-        schedule: Schedule.at(new Date(reminder.dueAt)),
-      });
-      scheduled.push(reminder.id);
+      try {
+        await sendNotification({
+          id: reminderNotificationId(reminder.id),
+          title: 'tenant-evidence reminder',
+          body: reminder.title,
+          schedule: Schedule.at(new Date(reminder.dueAt)),
+        });
+        markers[reminder.id] = reminder.dueAt;
+        scheduled.push(reminder.id);
+      } catch {
+        if (markers[reminder.id] === reminder.dueAt) {
+          delete markers[reminder.id];
+        }
+      }
     }
+    pruneMarkers(markers, reminders);
     return scheduled;
   } catch {
     return [];
   }
+}
+
+/**
+ * Replaces pending scheduled notifications with the current future incomplete reminders.
+ * Used on Android, where the OS delivers scheduled reminders even while the app is closed.
+ * Calls are serialized so a stale sync cannot cancel or overwrite a newer one; past-due
+ * reminders stay with `dispatchDueReminders`; failures are best-effort.
+ */
+export function syncScheduledReminders(
+  reminders: ReminderView[],
+  nowMs: number,
+  markers: ReminderMarkers = {},
+): Promise<string[]> {
+  return enqueueNotificationOp(() =>
+    performSyncScheduledReminders(reminders, nowMs, markers),
+  );
 }

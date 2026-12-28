@@ -13,9 +13,12 @@
   import RemindersPanel from './components/RemindersPanel.svelte';
   import {
     dispatchDueReminders,
+    loadReminderMarkers,
     NOTIFY_INTERVAL_MS,
+    saveReminderMarkers,
     syncScheduledReminders,
   } from './lib/notifications';
+  import type { ReminderMarkers } from './lib/reminders';
   import { initialPlatformInfo } from './lib/platform';
   import { localDateString } from './lib/time';
   import type {
@@ -37,11 +40,34 @@
   let addingEntry = $state(false);
   let exportDate = $state(localDateString());
   let platform = $state<PlatformInfo>(initialPlatformInfo());
-  const notifiedIds = new Set<string>();
+  let markerVaultId = '';
+  let reminderMarkers: ReminderMarkers = {};
   let lastScheduledSignature = '';
+  let scheduling = false;
+  let schedulePending = false;
 
   function messageOf(err: unknown): string {
     return err instanceof Error ? err.message : String(err);
+  }
+
+  function markersFor(vaultId: string): ReminderMarkers {
+    if (markerVaultId !== vaultId) {
+      markerVaultId = vaultId;
+      reminderMarkers = loadReminderMarkers(vaultId);
+    }
+    return reminderMarkers;
+  }
+
+  function clearReminderMarker(id: string): void {
+    const vaultId = snapshot?.info.vaultId;
+    if (!vaultId) {
+      return;
+    }
+    const markers = markersFor(vaultId);
+    if (markers[id] !== undefined) {
+      delete markers[id];
+      saveReminderMarkers(vaultId, markers);
+    }
   }
 
   function resetVaultView(): void {
@@ -161,8 +187,18 @@
     try {
       snapshot = await api.verifyVault();
       syncSelection();
-    } catch {
-      // keep the previous snapshot; the original error is already shown
+    } catch (err) {
+      if (messageOf(err).includes('no vault is open')) {
+        // The backend session is gone (for example after a failed post-import
+        // reopen): clear stale data and return to the gate instead of showing
+        // entries whose actions would all fail.
+        snapshot = null;
+        if (platform.mobile) {
+          platform = { ...platform, liveVaultExists: true };
+        }
+        resetVaultView();
+      }
+      // otherwise keep the previous snapshot; the original error is already shown
     }
   }
 
@@ -242,6 +278,9 @@
     try {
       await api.closeVault();
       snapshot = null;
+      markerVaultId = '';
+      reminderMarkers = {};
+      lastScheduledSignature = '';
       if (platform.mobile) {
         platform = { ...platform, liveVaultExists: true };
       } else {
@@ -289,7 +328,7 @@
   }
 
   async function handleExportVaultCopy(): Promise<void> {
-    if (busy || !snapshot) {
+    if (busy || !snapshot || snapshot.info.readOnly) {
       return;
     }
     busy = true;
@@ -357,7 +396,7 @@
     if (!ok) {
       throw new Error(error ?? 'Could not update reminder');
     }
-    notifiedIds.delete(id);
+    clearReminderMarker(id);
   }
 
   async function handleCompleteReminder(id: string): Promise<void> {
@@ -365,6 +404,7 @@
     if (!ok) {
       throw new Error(error ?? 'Could not complete reminder');
     }
+    clearReminderMarker(id);
   }
 
   async function handleDeleteReminder(id: string): Promise<void> {
@@ -372,7 +412,7 @@
     if (!ok) {
       throw new Error(error ?? 'Could not delete reminder');
     }
-    notifiedIds.delete(id);
+    clearReminderMarker(id);
   }
 
   async function handleFocus(): Promise<void> {
@@ -387,10 +427,14 @@
     if (!current) {
       return;
     }
+    const vaultId = current.info.vaultId;
+    const markers = markersFor(vaultId);
     try {
-      await dispatchDueReminders(current.reminders, Date.now(), notifiedIds);
+      await dispatchDueReminders(current.reminders, Date.now(), markers);
     } catch {
       // notifications are best-effort; the reminder stays pending on failure
+    } finally {
+      saveReminderMarkers(vaultId, markers);
     }
   }
 
@@ -415,6 +459,47 @@
       .join('|')}`;
   }
 
+  async function runScheduledSync(): Promise<void> {
+    if (scheduling) {
+      schedulePending = true;
+      return;
+    }
+    scheduling = true;
+    try {
+      do {
+        schedulePending = false;
+        const current = snapshot;
+        if (!current || !platform.mobile) {
+          lastScheduledSignature = '';
+          break;
+        }
+        const vaultId = current.info.vaultId;
+        const signature = reminderScheduleSignature(vaultId, current.reminders);
+        if (signature === lastScheduledSignature) {
+          break;
+        }
+        const markers = markersFor(vaultId);
+        const scheduled = await syncScheduledReminders(
+          current.reminders,
+          Date.now(),
+          markers,
+        );
+        for (const id of scheduled) {
+          const reminder = current.reminders.find((item) => item.id === id);
+          if (reminder) {
+            markers[id] = reminder.dueAt;
+          }
+        }
+        saveReminderMarkers(vaultId, markers);
+        lastScheduledSignature = signature;
+      } while (schedulePending);
+    } catch {
+      // scheduling is best-effort; reminders stay pending in the vault
+    } finally {
+      scheduling = false;
+    }
+  }
+
   $effect(() => {
     const current = snapshot;
     if (!current || !platform.mobile) {
@@ -425,19 +510,9 @@
       current.info.vaultId,
       current.reminders,
     );
-    if (signature === lastScheduledSignature) {
-      return;
+    if (signature !== lastScheduledSignature || schedulePending) {
+      void runScheduledSync();
     }
-    lastScheduledSignature = signature;
-    void syncScheduledReminders(current.reminders, Date.now())
-      .then((scheduled) => {
-        for (const id of scheduled) {
-          notifiedIds.add(id);
-        }
-      })
-      .catch(() => {
-        // scheduling is best-effort; reminders stay pending in the vault
-      });
   });
 
   onMount(() => {
@@ -540,7 +615,7 @@
             <button
               type="button"
               onclick={() => handleExportVaultCopy()}
-              disabled={busy}
+              disabled={busy || snapshot.info.readOnly}
             >
               Export vault copy
             </button>

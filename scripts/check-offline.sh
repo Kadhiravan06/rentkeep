@@ -12,11 +12,21 @@ if [[ -n "$matches" ]]; then
   exit 1
 fi
 
-# The release Android manifest must not request the INTERNET permission. A debug-only
-# overlay may add it for the local Vite dev server.
+# The release Android manifest must not request any permission directly (including
+# INTERNET). A debug-only overlay may add INTERNET for the local Vite dev server;
+# dependency permissions are audited against the built APK in docs/manual-test-m4.md.
 manifest="$root/apps/app/src-tauri/gen/android/app/src/main/AndroidManifest.xml"
 if [[ -f "$manifest" ]] && grep -q 'android.permission.INTERNET' "$manifest"; then
   echo "offline check failed: release AndroidManifest.xml requests INTERNET" >&2
+  exit 1
+fi
+if [[ -f "$manifest" ]] && grep -q '<uses-permission' "$manifest"; then
+  echo "offline check failed: release AndroidManifest.xml declares permissions; keep release permissions in audited plugin manifests" >&2
+  exit 1
+fi
+release_overlay="$root/apps/app/src-tauri/gen/android/app/src/release/AndroidManifest.xml"
+if [[ -f "$release_overlay" ]] && grep -q '<uses-permission' "$release_overlay"; then
+  echo "offline check failed: release AndroidManifest.xml declares permissions" >&2
   exit 1
 fi
 

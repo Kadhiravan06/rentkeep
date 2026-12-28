@@ -123,6 +123,10 @@ export function pickMediaSource(source: MobileMediaSource): Promise<string[]> {
   return call('pick_media_source', { source });
 }
 
+export function discardIncomingFile(path: string): Promise<void> {
+  return call('discard_incoming_file', { path });
+}
+
 export function exportVaultCopy(): Promise<VaultCopy> {
   return call('export_vault_copy');
 }

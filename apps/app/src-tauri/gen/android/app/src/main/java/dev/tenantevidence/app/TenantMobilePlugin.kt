@@ -52,6 +52,22 @@ class TenantMobilePlugin(private val activity: Activity) : Plugin(activity) {
     dir.delete()
   }
 
+  private fun cleanupPendingFile(file: File?) {
+    if (file == null) {
+      return
+    }
+    file.delete()
+    val parent = file.parentFile
+    if (parent != null && parent.list()?.isEmpty() == true) {
+      parent.delete()
+    }
+  }
+
+  private fun clearPendingPhotos() {
+    pendingPhotos.values.forEach { cleanupPendingFile(it) }
+    pendingPhotos.clear()
+  }
+
   private fun sanitizeName(raw: String?, fallback: String): String {
     val base = (raw ?: "").substringAfterLast('/').substringAfterLast('\\')
     val cleaned = base.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.').take(120)
@@ -131,8 +147,7 @@ class TenantMobilePlugin(private val activity: Activity) : Plugin(activity) {
 
   @Command
   fun takePhoto(invoke: Invoke) {
-    pendingPhotos[invoke.id]?.delete()
-    pendingPhotos.remove(invoke.id)
+    clearPendingPhotos()
     var dir: File? = null
     var file: File? = null
     try {
@@ -206,6 +221,7 @@ class TenantMobilePlugin(private val activity: Activity) : Plugin(activity) {
       response.put("path", file.absolutePath)
       invoke.resolve(response)
     } catch (ex: Exception) {
+      cleanupPendingFile(file)
       invoke.reject(ex.message ?: "Could not read camera photo")
     }
   }
@@ -324,10 +340,10 @@ class TenantMobilePlugin(private val activity: Activity) : Plugin(activity) {
       val title = args.getString("title", null)?.takeIf { it.isNotBlank() }
         ?: "Share tenant-evidence file"
       val canonical = File(path).canonicalFile
-      val cacheRoot = activity.cacheDir.canonicalFile
-      val cachePrefix = cacheRoot.path + File.separator
-      if (!canonical.path.startsWith(cachePrefix) || !canonical.isFile) {
-        invoke.reject("Refusing to share a file outside the app cache")
+      val shareRoot = File(activity.cacheDir, "share").canonicalFile
+      val sharePrefix = shareRoot.path + File.separator
+      if (!canonical.path.startsWith(sharePrefix) || !canonical.isFile) {
+        invoke.reject("Refusing to share a file outside the app share cache")
         return
       }
       val uri = FileProvider.getUriForFile(

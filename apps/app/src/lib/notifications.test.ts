@@ -25,9 +25,12 @@ import {
 import {
   dispatchDueReminders,
   ensureNotificationPermission,
+  loadReminderMarkers,
   reminderNotificationId,
+  saveReminderMarkers,
   syncScheduledReminders,
 } from './notifications';
+import type { ReminderMarkers } from './reminders';
 import { makeReminder } from './test-fixtures';
 
 const mockGranted = vi.mocked(isPermissionGranted);
@@ -38,6 +41,7 @@ const mockCancel = vi.mocked(cancel);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   mockScheduleAt.mockImplementation((date: Date) => ({
     at: { date, repeating: false, allowWhileIdle: false },
   }));
@@ -79,10 +83,10 @@ describe('dispatchDueReminders', () => {
 
   it('sends one notification per due reminder and remembers them', async () => {
     mockGranted.mockResolvedValue(true);
-    const notified = new Set<string>();
-    const sent = await dispatchDueReminders(reminders, now, notified);
+    const markers: ReminderMarkers = {};
+    const sent = await dispatchDueReminders(reminders, now, markers);
     expect(sent).toEqual(['a', 'b']);
-    expect([...notified]).toEqual(['a', 'b']);
+    expect(markers).toEqual({ a: 10_000, b: 9_000 });
     expect(mockSend).toHaveBeenCalledTimes(2);
     expect(mockSend).toHaveBeenCalledWith({
       title: 'tenant-evidence reminder',
@@ -95,7 +99,7 @@ describe('dispatchDueReminders', () => {
 
     mockSend.mockClear();
     mockGranted.mockClear();
-    const second = await dispatchDueReminders(reminders, now, notified);
+    const second = await dispatchDueReminders(reminders, now, markers);
     expect(second).toEqual([]);
     expect(mockSend).not.toHaveBeenCalled();
     expect(mockGranted).not.toHaveBeenCalled();
@@ -103,24 +107,136 @@ describe('dispatchDueReminders', () => {
 
   it('does not ask for permission when nothing is due', async () => {
     const getPermission = vi.fn().mockResolvedValue(true);
-    const notified = new Set<string>();
+    const markers: ReminderMarkers = {};
     const sent = await dispatchDueReminders(
       [makeReminder({ id: 'future', dueAt: 20_000 })],
       now,
-      notified,
+      markers,
       getPermission,
     );
     expect(sent).toEqual([]);
     expect(getPermission).not.toHaveBeenCalled();
-    expect(notified.size).toBe(0);
+    expect(markers).toEqual({});
   });
 
-  it('sends nothing and does not mark when permission is denied', async () => {
-    const notified = new Set<string>();
-    const sent = await dispatchDueReminders(reminders, now, notified, async () => false);
+  it('sends nothing and clears reservations when permission is denied', async () => {
+    const markers: ReminderMarkers = {};
+    const sent = await dispatchDueReminders(reminders, now, markers, async () => false);
     expect(sent).toEqual([]);
-    expect(notified.size).toBe(0);
+    expect(markers).toEqual({});
     expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('keeps going when one send rejects and only marks successful reminders', async () => {
+    mockGranted.mockResolvedValue(true);
+    mockSend
+      .mockRejectedValueOnce(new Error('notification failed'))
+      .mockResolvedValueOnce(undefined);
+    const markers: ReminderMarkers = {};
+    const sent = await dispatchDueReminders(reminders, now, markers);
+    expect(sent).toEqual(['b']);
+    expect(markers).toEqual({ b: 9_000 });
+  });
+
+  it('leaves reminders unmarked and skips sending when permission lookup rejects', async () => {
+    const markers: ReminderMarkers = {};
+    const sent = await dispatchDueReminders(
+      [makeReminder({ id: 'a', dueAt: 10_000 })],
+      now,
+      markers,
+      async () => {
+        throw new Error('permission ipc failed');
+      },
+    );
+    expect(sent).toEqual([]);
+    expect(markers).toEqual({});
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('serializes overlapping dispatch calls so the same reminder is sent once', async () => {
+    let resolvePermission!: (granted: boolean) => void;
+    const getPermission = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolvePermission = resolve;
+        }),
+    );
+    mockSend.mockResolvedValue(undefined);
+    const markers: ReminderMarkers = {};
+    const first = dispatchDueReminders(
+      [makeReminder({ id: 'a', dueAt: 10_000 })],
+      now,
+      markers,
+      getPermission,
+    );
+    const second = dispatchDueReminders(
+      [makeReminder({ id: 'a', dueAt: 10_000 })],
+      now,
+      markers,
+      getPermission,
+    );
+    await waitForMicrotasks();
+    expect(getPermission).toHaveBeenCalledTimes(1);
+    expect(markers).toEqual({});
+    resolvePermission(true);
+    expect(await first).toEqual(['a']);
+    expect(await second).toEqual([]);
+    expect(getPermission).toHaveBeenCalledTimes(1);
+    expect(mockSend).toHaveBeenCalledTimes(1);
+    expect(markers).toEqual({ a: 10_000 });
+  });
+});
+
+describe('reminder markers persistence', () => {
+  it('loads and saves markers per vault and skips already delivered reminders after reload', async () => {
+    const now = 10_000;
+    const due = 9_000;
+    const markers = loadReminderMarkers('vault-a');
+    expect(markers).toEqual({});
+    markers.reminder = due;
+    saveReminderMarkers('vault-a', markers);
+    saveReminderMarkers('vault-b', { other: 12_000 });
+
+    const reloaded = loadReminderMarkers('vault-a');
+    expect(reloaded).toEqual({ reminder: due });
+    expect(loadReminderMarkers('vault-b')).toEqual({ other: 12_000 });
+    const getPermission = vi.fn().mockResolvedValue(true);
+    const sent = await dispatchDueReminders(
+      [makeReminder({ id: 'reminder', dueAt: due })],
+      now,
+      reloaded,
+      getPermission,
+    );
+    expect(sent).toEqual([]);
+    expect(getPermission).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('does not redispatch an OS-scheduled reminder after a reload', async () => {
+    mockGranted.mockResolvedValue(true);
+    mockPending.mockResolvedValue([]);
+    const future = makeReminder({ id: 'restart-r', title: 'Pay rent', dueAt: 20_000 });
+    const markers = loadReminderMarkers('vault-restart');
+    expect(await syncScheduledReminders([future], 10_000, markers)).toEqual([
+      'restart-r',
+    ]);
+    saveReminderMarkers('vault-restart', markers);
+    mockSend.mockClear();
+    mockGranted.mockClear();
+
+    // Simulate an app restart after the OS delivered the scheduled notification:
+    // the reminder is now past due, but the persisted marker suppresses local dispatch.
+    const reloaded = loadReminderMarkers('vault-restart');
+    expect(await dispatchDueReminders([future], 25_000, reloaded)).toEqual([]);
+    expect(mockGranted).not.toHaveBeenCalled();
+    expect(mockSend).not.toHaveBeenCalled();
+  });
+
+  it('ignores corrupt stored marker data', () => {
+    localStorage.setItem('tenant-evidence:reminder-markers:vault-bad', '{not json');
+    expect(loadReminderMarkers('vault-bad')).toEqual({});
+    localStorage.setItem('tenant-evidence:reminder-markers:vault-array', '[]');
+    expect(loadReminderMarkers('vault-array')).toEqual({});
   });
 });
 
@@ -150,8 +266,10 @@ describe('syncScheduledReminders', () => {
       makeReminder({ id: 'past', title: 'Past', dueAt: 9_000 }),
       makeReminder({ id: 'done', title: 'Done', dueAt: 30_000, completedAt: 5_000 }),
     ];
-    const scheduled = await syncScheduledReminders(reminders, now);
+    const markers: ReminderMarkers = {};
+    const scheduled = await syncScheduledReminders(reminders, now, markers);
     expect(scheduled).toEqual(['future']);
+    expect(markers).toEqual({ future: 20_000 });
     expect(mockPending).toHaveBeenCalledTimes(1);
     expect(mockCancel).toHaveBeenCalledWith([7, 9]);
     expect(mockGranted).toHaveBeenCalledTimes(1);
@@ -183,12 +301,14 @@ describe('syncScheduledReminders', () => {
     expect(mockSend).not.toHaveBeenCalled();
   });
 
-  it('requests permission only when future reminders exist and leaves them unscheduled if denied', async () => {
+  it('requests permission only when future reminders exist and clears scheduled markers if denied', async () => {
     mockPending.mockResolvedValue([{ id: 4 }] as never);
     mockGranted.mockResolvedValue(false);
     mockRequest.mockResolvedValue('denied');
-    const scheduled = await syncScheduledReminders([future], now);
+    const markers: ReminderMarkers = { future: 20_000 };
+    const scheduled = await syncScheduledReminders([future], now, markers);
     expect(scheduled).toEqual([]);
+    expect(markers).toEqual({});
     expect(mockCancel).toHaveBeenCalledWith([4]);
     expect(mockGranted).toHaveBeenCalledTimes(1);
     expect(mockRequest).toHaveBeenCalledTimes(1);
@@ -216,16 +336,56 @@ describe('syncScheduledReminders', () => {
     });
   });
 
-  it('swallows plugin errors', async () => {
+  it('keeps scheduling other reminders when one schedule call rejects', async () => {
+    mockGranted.mockResolvedValue(true);
+    mockPending.mockResolvedValue([]);
+    mockSend
+      .mockRejectedValueOnce(new Error('schedule failed'))
+      .mockResolvedValueOnce(undefined);
+    const later = makeReminder({ id: 'later', title: 'Second', dueAt: 40_000 });
+    const markers: ReminderMarkers = {};
+    const scheduled = await syncScheduledReminders([future, later], now, markers);
+    expect(scheduled).toEqual(['later']);
+    expect(markers).toEqual({ later: 40_000 });
+  });
+
+  it('serializes overlapping sync calls so later state is applied last', async () => {
+    mockGranted.mockResolvedValue(true);
+    mockPending.mockResolvedValue([]);
+    let resolveFirst!: () => void;
+    mockSend.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const firstReminder = makeReminder({ id: 'first', title: 'First', dueAt: 30_000 });
+    const secondReminder = makeReminder({ id: 'second', title: 'Second', dueAt: 40_000 });
+    const first = syncScheduledReminders([firstReminder], now);
+    const second = syncScheduledReminders([secondReminder], now);
+    await waitForMicrotasks();
+    expect(mockPending).toHaveBeenCalledTimes(1);
+    resolveFirst();
+    expect(await first).toEqual(['first']);
+    expect(await second).toEqual(['second']);
+    expect(mockPending).toHaveBeenCalledTimes(2);
+    expect(mockSend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: reminderNotificationId('second'),
+        body: 'Second',
+      }),
+    );
+  });
+
+  it('swallows plugin errors from pending()', async () => {
     mockPending.mockRejectedValue(new Error('ipc unavailable'));
     expect(await syncScheduledReminders([future], now)).toEqual([]);
     expect(mockSend).not.toHaveBeenCalled();
-
-    mockPending.mockResolvedValue([]);
-    mockGranted.mockResolvedValue(true);
-    mockSend.mockImplementationOnce(() => {
-      throw new Error('schedule failed');
-    });
-    expect(await syncScheduledReminders([future], now)).toEqual([]);
   });
 });
+
+async function waitForMicrotasks(): Promise<void> {
+  for (let i = 0; i < 6; i += 1) {
+    await Promise.resolve();
+  }
+}

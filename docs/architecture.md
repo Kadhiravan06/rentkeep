@@ -444,18 +444,24 @@ Vite + TypeScript in `apps/app/src`.
   error states and reloads when the selected entry changes.
 - Reminders: UI CRUD via commands; while the app is running, an effect on snapshot
   changes plus a `setInterval` every 30 seconds call `dispatchDueReminders` for
-  incomplete due reminders not yet notified in this session. Permission is requested only
-  when something is due; notifications are best-effort (`tenant-evidence reminder` /
-  reminder title). Notified ids are remembered in memory, cleared on reminder update or
-  delete. On Android, `syncScheduledReminders` additionally replaces pending scheduled
+  incomplete due reminders not yet notified. Notified markers are keyed by reminder id
+  and `dueAt`, persisted per vault in `localStorage`, and cleared on reminder update,
+  complete, delete and vault close; this suppresses duplicate local dispatch after an
+  app restart. Permission is requested only when something is due; notifications are
+  best-effort (`tenant-evidence reminder` / reminder title), sends are awaited, each
+  reminder failure leaves its marker unset for retry, and permission denial/rejection
+  sends nothing and sets no markers. Notification plugin operations are serialized so
+  overlapping dispatch/schedule calls cannot double-send. On Android,
+  `syncScheduledReminders` additionally replaces pending scheduled
   notifications with the current future (`dueAt > now`) incomplete reminders using
   stable non-negative 31-bit FNV-1a notification ids (`reminderNotificationId`), cancels
   previous pending notifications, requests permission only when future reminders exist,
   and schedules each with `Schedule.at(new Date(dueAt))` via
   `@tauri-apps/plugin-notification`; plugin errors are swallowed (best-effort). The App
-  tracks a reminder signature so unrelated snapshot re-verifies do not reschedule, and
-  marks scheduled ids as notified so the local interval does not send duplicate
-  notifications for future-scheduled reminders. Desktop dispatch is unchanged.
+  tracks a reminder signature so unrelated snapshot re-verifies do not reschedule, runs
+  only the latest scheduled sync, and marks scheduled ids so the local interval does not
+  send duplicate notifications for future-scheduled reminders. Stale persisted markers
+  are pruned against current reminders. Desktop dispatch is unchanged.
 - Dialogs use `@tauri-apps/plugin-dialog` (`open`/`save` with vault and photo filters,
   plus `pickExportDirectory` using `open({ title: 'Choose export folder', directory:
   true, multiple: false })`).
@@ -469,8 +475,9 @@ Vite + TypeScript in `apps/app/src`.
   origins are blocked. There is no telemetry. The release Android manifest requests no
   `INTERNET`, `CAMERA`, storage or location permission (debug-only overlay adds
   `INTERNET` for the Vite dev server) and the release manifest keeps
-  `usesCleartextTraffic=false`; `check-offline.sh` also scans the release manifest and
-  app Kotlin source.
+  `usesCleartextTraffic=false`; `check-offline.sh` fails if the release manifest declares
+  any `<uses-permission>` (including `INTERNET`) or the release overlay declares any
+  permission, and also scans the release manifest and app Kotlin source.
 
 ### Android (M4)
 
@@ -504,28 +511,43 @@ Vite + TypeScript in `apps/app/src`.
   - `pickVaultFile`: `ACTION_OPEN_DOCUMENT` (`*/*`) copying the chosen file (≤ 2 GiB)
     into `cacheDir/incoming/<ts>/` as a sanitized basename or `vault.sqlite3`; resolves
     `{ path }` or `{}` on cancel.
-  - `shareFile`: accepts only a canonical regular file under `cacheDir`, creates a
+  - `shareFile`: accepts only a canonical regular file under `cacheDir/share`, creates a
     FileProvider URI and opens a chooser wrapping `ACTION_SEND` with
     `FLAG_GRANT_READ_URI_PERMISSION`; resolves `{}`.
-  Rust re-validates every returned incoming path is a regular non-symlink file inside
-  `cacheDir/incoming` before use. `res/xml/file_paths.xml` exposes only
-  `<cache-path name="cache" path="." />`, never app files/data.
+  Pending camera output is deleted on cancel, empty/oversized result, replaced capture
+  start and plugin error; startup `sweep_stale_cache` clears leftover `incoming/` and
+  `share/` contents (e.g. after process death) while preserving the live vault and
+  unrelated cache files. Rust re-validates every returned incoming path is a regular
+  non-symlink file inside `cacheDir/incoming` before use and deletes the incoming
+  candidate after import. `res/xml/file_paths.xml` exposes only
+  `<cache-path name="incoming" path="incoming/" />` and
+  `<cache-path name="share" path="share/" />`, never app files/data or other cache files.
 - **Vault transfer:** `Session::import_live_vault` copies the picked candidate to a
-  `0600` temp file in the data dir, validates `Vault::open` and verifies it (a valid
-  tampered vault is accepted and opened read-only, never repaired), drops that
-  validation connection, atomically renames the temp file over the live path and opens
-  the new session on the live path (an SQLite connection kept open on the temporary path
-  across the rename fails later writes as read-only on Android); invalid candidates or
-  I/O failures leave the current live vault and session untouched and clean up the
-  temp/cache candidate. `export_live_vault_copy` requires an
-  open live vault and atomically writes a byte-identical copy to
-  `cache/share/tenant-evidence-vault-<vault-id-prefix>.sqlite3`, returning
-  `VaultCopyView { path, filename, byteLen }`. The live path itself is never shared.
-  `create_live_vault` refuses an existing file; `open_live_vault` opens the fixed path.
+  `0600` temp file in the data dir, rejects WAL-mode headers, adjacent
+  `-wal`/`-shm`/`-journal` sidecars and unsupported schemas without touching the live
+  file or candidate bytes, then validates a read-only open and verifies it (a valid
+  tampered vault is accepted and opened read-only, never repaired; validation cannot
+  normalize or mutate candidate bytes), drops that validation connection, atomically
+  renames the temp file over the live path and opens the new session on the live path
+  (an SQLite connection kept open on the temporary path across the rename fails later
+  writes as read-only on Android). Sidecars at the live path are cleaned up; invalid
+  candidates or I/O failures leave the current live vault and session untouched and
+  clean up the temp/cache candidate (including when the session lock fails or the
+  post-rename reopen fails, in which case the session is cleared and the live file
+  remains the imported vault for a normal reopen). `export_live_vault_copy` requires an
+  open live vault and `ensure_export_allowed`, atomically writes a byte-identical copy
+  to `cache/share/tenant-evidence-vault-<vault-id-prefix>.sqlite3`, re-verifies the copy
+  read-only before sharing, and returns `VaultCopyView { path, filename, byteLen }`.
+  The live path itself is never shared, and the UI disables vault-copy export for
+  read-only vaults. `create_live_vault` refuses an existing file; `open_live_vault`
+  opens the fixed path.
 - **Evidence-pack ZIP share:** `archive.rs` writes a deterministic stored
   (uncompressed) ZIP with CRC-32, UTF-8 names, fixed DOS timestamp, sorted relative
   paths, regular files only (no symlinks/traversal), `u32` size/offset and `u16`
-  entry-count checks, atomic temp+rename and cleanup on error. `export_evidence_pack_share`
+  entry-count checks, single-pass copy while computing CRCs and patching headers,
+  atomic temp+rename with parent-directory fsync and cleanup on error; the written
+  archive is then verified for structure, local/central headers and entry CRCs.
+  `export_evidence_pack_share`
   runs the export gate first (`ensure_export_allowed`, so read-only vaults refuse and
   create nothing), stages `write_pack` under a unique work dir in the app cache, zips it
   to `cache/share/evidence-pack-<date>.zip` atomically, cleans staging, and returns
@@ -543,8 +565,14 @@ Vite + TypeScript in `apps/app/src`.
   exports the ZIP then opens `share_file` with `application/zip` (no folder picker).
   `AddEntryForm` takes `mobile` and shows **Take photo** (`pick_media_source('camera')`)
   and **Add photos** (`pick_media_source('gallery')`) feeding the same inspect/dedupe/EXIF
-  draft flow; desktop keeps the dialog picker. `app.css` adds a ≤700px single-column
-  responsive layout for phone widths. Desktop flows remain unchanged.
+  draft flow, caps drafts cumulatively at 20 photos, and discards incoming cache drafts
+  via `discard_incoming_file` on remove, cancel, successful save, inspect failure,
+  unmount and late picker resolution; picking guards block submit/cancel/remove races.
+  Desktop path commands fail closed when invoked on Android, and media paths on Android
+  must be regular non-symlink files under `cacheDir/incoming`. Post-import
+  `NoVaultOpen` failures clear the stale snapshot in the UI. Desktop keeps the dialog
+  picker. `app.css` adds a ≤700px single-column responsive layout for phone widths.
+  Desktop flows remain unchanged.
 
 ## Testing strategy
 
@@ -570,18 +598,23 @@ Vite + TypeScript in `apps/app/src`.
   success/reproducibility/read-only refusal/no-folder, existing-target/invalid-date/
   missing-parent/no-vault errors, `ExportSummaryView`/`VaultCopyView`/
   `ShareExportView` camelCase serialization, stored ZIP CRC/format/determinism/
-  traversal/symlink/cleanup, live-vault create/open/import atomicity/tampered read-only
-  import/export-copy bytes, gated pack ZIP export verified with `verify_pack`, and
-  `PlatformInfo`/app-path/cache-file validation/desktop fail-closed mobile errors, as
-  well as the end-to-end backend acceptance flow including two reproducible exports
-  verified by `verify_pack`.
+  traversal/symlink/cleanup/post-write CRC verification, live-vault create/open/import
+  atomicity/tampered read-only import/WAL+sidecar+unsupported-schema byte preservation/
+  post-rename reopen failure recovery/read-only export-copy refusal/export-copy bytes,
+  gated pack ZIP export verified with `verify_pack`, cache sweep/discard/incoming
+  cleanup, and `PlatformInfo`/app-path/cache-file/share-only validation/desktop
+  fail-closed mobile errors, as well as the end-to-end backend acceptance flow including
+  two reproducible exports verified by `verify_pack`.
 - Frontend Vitest + Testing Library tests cover API argument marshalling (including
   mobile commands), verification banner (entry and vault-level failures), vault gate/
   dialog rejection, timeline filters, entry detail photo loading/errors/stale responses,
-  add-entry EXIF prefill/timezone wording/duplicate-picker guards and mobile
-  Take photo/Add photos buttons, timezone/DST timestamp helpers, rooms/search panels
-  (search-race guard), reminders, deployment notifications, Android scheduled
-  reminder ids/sync/cancel/permission/error handling, App tab wiring including
+  add-entry EXIF prefill/timezone wording/duplicate-picker guards, 20-photo cap,
+  mobile draft cleanup/unmount/late-picker guards and mobile Take photo/Add photos
+  buttons, timezone/DST timestamp helpers, rooms/search panels (search-race guard),
+  reminders, deployment notifications, persisted per-vault notification markers/
+  serialized dispatch/restart duplicate suppression, Android scheduled
+  reminder ids/sync/cancel/permission/error handling and marker clearing, App tab
+  wiring including post-import session recovery, read-only vault-copy disable and
   read-only states, export date/directory flow, cancel no-op, error refresh to
   read-only, re-verify notice clearing (success, failed snapshot and error), tab-switch
   notice clearing, EXIF/GPS metadata hint, `localDateString`, `pickExportDirectory`,
