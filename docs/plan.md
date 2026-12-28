@@ -13,7 +13,7 @@ after the previous one passes, from the same spec.
 | M1 Core + CLI | [`docs/plans/2026-12-23-m1-core.md`](plans/2026-12-23-m1-core.md) | complete |
 | M2 Desktop app | [`docs/plans/2026-12-24-m2-desktop-app.md`](plans/2026-12-24-m2-desktop-app.md) | complete |
 | M3 Evidence pack | [`docs/plans/2026-12-25-m3-evidence-pack.md`](plans/2026-12-25-m3-evidence-pack.md) | complete |
-| M4 Android | [`docs/plans/2026-12-25-m4-android.md`](plans/2026-12-25-m4-android.md) | in progress |
+| M4 Android | [`docs/plans/2026-12-25-m4-android.md`](plans/2026-12-25-m4-android.md) | complete |
 | M5 Release | to be written before starting | pending |
 
 Each task card is independently executable: its Files and Interfaces blocks name what

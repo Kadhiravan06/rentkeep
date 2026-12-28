@@ -1,40 +1,47 @@
 # Status ledger
 
-Last updated: 2026-12-25
+Last updated: 2026-12-28
 
 ## Current
 
 - Milestone: M4 — Android app (branch `m4-android`, not yet merged)
-- Task: M4 Tasks 1–5 complete and committed (Android project/offline posture, transfer/
-  archive backend, Kotlin plugin + mobile commands, mobile vault/capture/share UI,
-  Android scheduled reminders); Task 6 docs/emulator acceptance/release APK pending
+- Task: M4 Tasks 1–6 complete (Android project/offline posture, transfer/archive backend,
+  Kotlin plugin + mobile commands, mobile vault/capture/share UI, Android scheduled
+  reminders, docs + release APK + emulator acceptance); final whole-branch review, fix
+  pass if needed, fast-forward merge to `main`, ledger update and gate on `main` remain
 - Plan file: `docs/plans/2026-12-25-m4-android.md`; previous M3 plan complete and
   merged locally at `b279cb7`
 - Last commit: see `git log -1`
-- Last verification (M4 task 1): `cargo fmt --all -- --check` clean;
+- Last verification (M4 Task 6): `cargo fmt --all -- --check` clean;
   `./scripts/check-offline.sh` → `offline ok`; `./scripts/check-docs.sh` → `docs ok`;
-  `cargo test --workspace` green; debug APK built at
-  `apps/app/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
-  (`tauri android build --debug --apk`, exit 0) and `TenantMobilePlugin.kt` compiled to
-  Kotlin classes. Earlier M3 gate on `main` at `b279cb7` —
+  `npm --prefix apps/app run check` → 0 errors/0 warnings; `npm --prefix apps/app run
+  test` → 116 passed across 14 files; `npm --prefix apps/app run build` succeeded;
+  `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test
+  --workspace` → app 48 unit + 1 acceptance, CLI 3 verify_vault + 3 verify_pack, core
+  55, evidence 22, all green; `cargo build -p tenant-evidence-app` and `cargo build -p
+  tenant-evidence-cli` succeeded. Android release build (`npm --prefix apps/app run
+  tauri -- android build --apk --ci`) exit 0, APK permissions only
+  `RECEIVE_BOOT_COMPLETED`/`WAKE_LOCK`/`POST_NOTIFICATIONS`/app dynamic-receiver
+  permission (no `INTERNET`/`CAMERA`/storage); emulator acceptance details and CLI
+  verification output recorded in `docs/manual-test-m4.md` §7. Release APK unsigned and
+  signed with debug keystore only for emulator install.
+- Earlier M3 gate on `main` at `b279cb7` —
   `cargo fmt --all -- --check` clean; `./scripts/check-offline.sh` → `offline ok`;
   `./scripts/check-docs.sh` → `docs ok`; `npm --prefix apps/app run check` 0 errors/warnings;
   `npm --prefix apps/app run test` 92 passed across 14 files; `npm --prefix apps/app run build`
   succeeded; `cargo clippy --workspace --all-targets -- -D warnings` clean;
   `cargo test --workspace` → app 31 unit + 1 acceptance, CLI 3 verify_vault + 3 verify_pack,
-  core 55, evidence 22; `cargo build -p tenant-evidence-app` succeeded. Earlier real-vault
-  CLI verification: `./target/debug/tenant-evidence verify-pack` → `OK: 2 entries, 1 media
-  checked, chain head e9793fa2..., manifest 712871e5...` exit 0; tampered media copy →
-  `FAIL at media/...: media hash mismatch: ...` exit 1; missing dir → `error: not a
-  directory: ...` exit 2; PDF grep confirmed required wording present and
-  "court-admissible" absent.
+  core 55, evidence 22; `cargo build -p tenant-evidence-app` succeeded.
 
 ## Next action
 
-Continue M4 on branch `m4-android`: commit Tasks 3 (mobile plugin/commands), 4 (mobile UI)
-and 5 (scheduled reminders) from the working tree, then Task 6 documents and runs emulator
-acceptance with a release APK. Task 1 is committed; Task 2 is committed at `cf75853`.
-Nothing is pushed and no remote exists; ask before any push/remote.
+M4 final verification and review on branch `m4-android`: run fresh-context read-only
+reviewer over the whole branch (vault transfer atomicity, plugin path/share safety, ZIP
+correctness, permissions/offline, mobile UI/state, reminder scheduling, test gaps); fix
+High/Medium and inexpensive valid Lows test-first in one follow-up commit if needed; rerun
+final gate; fast-forward merge `m4-android` to `main`; record merge in this ledger; rerun
+gate on `main`; delete the merged branch. Nothing is pushed and no remote exists; ask
+before any push/remote/release.
 Android toolchain installed locally under `$HOME/Android` (SDK cmdline-tools 24.0,
 platform 37.0, build-tools 37.0.0, NDK 29.0.14206865, emulator, system image
 `android-36;default;x86_64`, Temurin JDK 21) and `$HOME/.cargo`/`$HOME/.rustup` (rustup
@@ -50,11 +57,37 @@ Node, runs `npm ci`, installs just, and runs `just check`.
 
 ## Blockers
 
-- None for building; emulator acceptance still requires booting the local x86_64 emulator
-  (KVM available, no physical device attached).
+- None. Emulator `tenant-m4` is available locally (KVM, headless); no physical device
+  attached.
 
 ## Completed
 
+- 2026-12-28: M4 Task 6 — docs, release APK and emulator acceptance: added
+  `docs/manual-test-m4.md` (toolchain/build/signing, permission + offline audit, mobile
+  walkthrough, transfer/tamper/read-only/airplane steps, observed results §7), updated
+  `docs/architecture.md`, `README.md`, `docs/plan.md` (M4 complete),
+  `scripts/check-docs.sh` (manual-test-m4 required) and this ledger. Built universal
+  release APK (`tauri android build --apk --ci`, exit 0; unsigned, signed with host debug
+  keystore for emulator install), confirmed release permissions have no
+  `INTERNET`/`CAMERA`/storage/location, and ran emulator acceptance on AVD `tenant-m4`
+  (android-36 x86_64, headless, airplane mode on): app-private live vault at
+  `/data/user/0/dev.tenantevidence.app/vault.sqlite3` (0600), camera + gallery entries
+  with matching media SHA-256/verification, scheduled reminder notification fired,
+  vault-copy export verified by desktop `verify-vault`, evidence-pack ZIP share
+  extracted and verified by `verify-pack` (tampered media failed exit 1, PDF wording
+  checked), desktop→phone import confirmation/cancel/invalid/tampered read-only flow
+  (no repair, no new ZIP, export/mutations disabled), and offline entry add + pack export
+  verified by CLI (`OK: 2 entries, 1 media checked, chain head e51f7c69..., manifest
+  c708fa89...`; tampered media `FAIL`, vault `OK`). Acceptance found and fixed a
+  post-import read-only bug: `Session::import_live_vault` now drops its validation
+  connection before the atomic rename and reopens the live path (regression test failed
+  with `attempt to write a readonly database` before the fix, passes after; device retest
+  added an entry immediately after import offline). Also fixed `export_evidence_pack_share`
+  to zip the staging parent so the ZIP keeps `evidence-pack-<date>/` for direct
+  `verify-pack` extraction (unit test updated). Full gate green (fmt, offline, docs,
+  svelte-check 0/0, 116 frontend tests/14 files, Vite build, workspace clippy clean,
+  cargo test workspace app 48 unit + 1 acceptance, CLI 6, core 55, evidence 22, app +
+  CLI builds).
 - 2026-12-26: M4 Task 5 — Android scheduled reminder notifications:
   `reminderNotificationId` stable FNV-1a 31-bit ids; `syncScheduledReminders` cancels
   pending plugin notifications, requests permission only when future incomplete reminders

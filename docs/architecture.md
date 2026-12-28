@@ -59,15 +59,19 @@ apps/app/
     components/            VaultGate, VerificationBanner, Timeline, EntryDetail,
                            AddEntryForm, RoomsPanel, SearchPanel, RemindersPanel
   src-tauri/
-    src/                   error, views (camelCase IPC DTOs), session, media, lib
+    src/                   error, views (camelCase IPC DTOs), session, media,
+                           archive (stored ZIP writer), mobile (Android bridge), lib
     tests/acceptance.rs    backend acceptance flow
     tauri.conf.json        CSP, connect-src limited to self/data/ipc
     capabilities/          core, dialog and notification permissions only
+    gen/android/           committed Tauri 2 Android Gradle project
+                           (manifest, FileProvider paths, MainActivity,
+                           TenantMobilePlugin.kt)
 scripts/
   check-docs.sh            required docs/ADR presence check
-  check-offline.sh         source audit for network APIs/URLs
+  check-offline.sh         source, release manifest and Kotlin network audit
 docs/                      design, PRD, architecture, milestones, ADR, plans, status,
-                           manual-test-m2.md, manual-test-m3.md
+                           manual-test-m2.md, manual-test-m3.md, manual-test-m4.md
 ```
 
 ## Core types (indicative signatures)
@@ -443,7 +447,15 @@ Vite + TypeScript in `apps/app/src`.
   incomplete due reminders not yet notified in this session. Permission is requested only
   when something is due; notifications are best-effort (`tenant-evidence reminder` /
   reminder title). Notified ids are remembered in memory, cleared on reminder update or
-  delete. There is no background daemon; notifications fire only while running.
+  delete. On Android, `syncScheduledReminders` additionally replaces pending scheduled
+  notifications with the current future (`dueAt > now`) incomplete reminders using
+  stable non-negative 31-bit FNV-1a notification ids (`reminderNotificationId`), cancels
+  previous pending notifications, requests permission only when future reminders exist,
+  and schedules each with `Schedule.at(new Date(dueAt))` via
+  `@tauri-apps/plugin-notification`; plugin errors are swallowed (best-effort). The App
+  tracks a reminder signature so unrelated snapshot re-verifies do not reschedule, and
+  marks scheduled ids as notified so the local interval does not send duplicate
+  notifications for future-scheduled reminders. Desktop dispatch is unchanged.
 - Dialogs use `@tauri-apps/plugin-dialog` (`open`/`save` with vault and photo filters,
   plus `pickExportDirectory` using `open({ title: 'Choose export folder', directory:
   true, multiple: false })`).
@@ -454,9 +466,85 @@ Vite + TypeScript in `apps/app/src`.
 - **Offline**: no fetch/HTTP/WebSocket APIs appear in app source
   (`scripts/check-offline.sh`); the CSP allows only self/data/inline styles and
   `connect-src ipc: http://ipc.localhost` (dev adds local Vite localhost), so external
-  origins are blocked. There is no telemetry.
-- Android (M4) will keep the live vault in app-private storage and import/export copies
-  via the system picker/share sheet; desktop opens a vault at a user-chosen path.
+  origins are blocked. There is no telemetry. The release Android manifest requests no
+  `INTERNET`, `CAMERA`, storage or location permission (debug-only overlay adds
+  `INTERNET` for the Vite dev server) and the release manifest keeps
+  `usesCleartextTraffic=false`; `check-offline.sh` also scans the release manifest and
+  app Kotlin source.
+
+### Android (M4)
+
+- **Project and toolchain:** Tauri 2 Android Gradle project is committed under
+  `apps/app/src-tauri/gen/android` (package `dev.tenantevidence.app`, compileSdk/
+  targetSdk 37, minSdk 24, Gradle 9.9.2, AGP 9.5.2, Kotlin 2.2.10, JDK 21, NDK
+  29.0.14206865). ADR 0008 records the toolchain, offline posture, local Kotlin plugin
+  and dependency-free ZIP writer. `scripts/check-offline.sh` fails if the release
+  manifest requests `INTERNET` or Kotlin/text sources gain network APIs/URLs.
+- **App-private live vault:** at startup `lib.rs` resolves `AppPaths` from
+  `app_data_dir()` and `app_cache_dir()`; Android keeps one fixed live vault at
+  `<app_data_dir>/vault.sqlite3`, never opening a vault directly from shared storage or
+  a content URI. New mobile commands: `platform_info`, `create_live_vault`,
+  `open_live_vault`, `import_live_vault`, `pick_media_source(source)`,
+  `export_vault_copy`, `export_evidence_pack_share(exportDate)` and
+  `share_file(path, mime, title)`. Desktop builds keep the same command surface where
+  relevant but fail closed with `available on Android only`; existing desktop commands
+  are unchanged. `PlatformInfo { platform, mobile, liveVaultPath, liveVaultExists }`
+  reports `platform: "desktop", mobile: false, liveVaultPath: null,
+  liveVaultExists: false` on desktop.
+- **Local Kotlin plugin:** `TenantMobilePlugin.kt` (in the same package as
+  `MainActivity`) is registered through Tauri's `register_android_plugin` as the
+  `tenant-mobile` plugin. Commands:
+  - `takePhoto`: `ACTION_IMAGE_CAPTURE` writing into `cacheDir/incoming/<ts>/` via a
+    FileProvider URI with read/write grant flags and `clipData`; no CAMERA permission;
+    resolves `{ path }` or `{}` on cancel, rejects if no camera app or empty/oversized
+    (> 25 MiB) output.
+  - `pickImages`: `ACTION_GET_CONTENT` (`image/*`, `EXTRA_ALLOW_MULTIPLE`) copying up to
+    20 picked images (≤ 25 MiB each) into `cacheDir/incoming/<ts>/` with sanitized
+    basenames; resolves `{ paths: [...] }` (empty on cancel).
+  - `pickVaultFile`: `ACTION_OPEN_DOCUMENT` (`*/*`) copying the chosen file (≤ 2 GiB)
+    into `cacheDir/incoming/<ts>/` as a sanitized basename or `vault.sqlite3`; resolves
+    `{ path }` or `{}` on cancel.
+  - `shareFile`: accepts only a canonical regular file under `cacheDir`, creates a
+    FileProvider URI and opens a chooser wrapping `ACTION_SEND` with
+    `FLAG_GRANT_READ_URI_PERMISSION`; resolves `{}`.
+  Rust re-validates every returned incoming path is a regular non-symlink file inside
+  `cacheDir/incoming` before use. `res/xml/file_paths.xml` exposes only
+  `<cache-path name="cache" path="." />`, never app files/data.
+- **Vault transfer:** `Session::import_live_vault` copies the picked candidate to a
+  `0600` temp file in the data dir, validates `Vault::open` and verifies it (a valid
+  tampered vault is accepted and opened read-only, never repaired), drops that
+  validation connection, atomically renames the temp file over the live path and opens
+  the new session on the live path (an SQLite connection kept open on the temporary path
+  across the rename fails later writes as read-only on Android); invalid candidates or
+  I/O failures leave the current live vault and session untouched and clean up the
+  temp/cache candidate. `export_live_vault_copy` requires an
+  open live vault and atomically writes a byte-identical copy to
+  `cache/share/tenant-evidence-vault-<vault-id-prefix>.sqlite3`, returning
+  `VaultCopyView { path, filename, byteLen }`. The live path itself is never shared.
+  `create_live_vault` refuses an existing file; `open_live_vault` opens the fixed path.
+- **Evidence-pack ZIP share:** `archive.rs` writes a deterministic stored
+  (uncompressed) ZIP with CRC-32, UTF-8 names, fixed DOS timestamp, sorted relative
+  paths, regular files only (no symlinks/traversal), `u32` size/offset and `u16`
+  entry-count checks, atomic temp+rename and cleanup on error. `export_evidence_pack_share`
+  runs the export gate first (`ensure_export_allowed`, so read-only vaults refuse and
+  create nothing), stages `write_pack` under a unique work dir in the app cache, zips it
+  to `cache/share/evidence-pack-<date>.zip` atomically, cleans staging, and returns
+  `ShareExportView { archivePath, archiveFilename, exportDate, entryCount, mediaCount,
+  chainHead, manifestSha256 }`. The ZIP layout is
+  `evidence-pack-<date>/manifest.json`, `evidence-pack-<date>/evidence-pack.pdf` and
+  `evidence-pack-<date>/media/<sha256>`.
+- **Mobile UI:** on mount `App.svelte` calls `platformInfo`. Mobile gate offers create
+  live vault (or open live vault when one exists), import vault file, one-writer
+  guidance and EXIF/GPS metadata hints; mobile auto-opens an existing live vault.
+  Importing over an existing live vault requires an explicit in-app confirmation that
+  warns the current live vault will be replaced; cancelling makes no backend call.
+  Header actions on mobile add **Export vault copy** (then `share_file` with
+  `application/octet-stream`) and **Import vault copy**, and **Export full evidence pack**
+  exports the ZIP then opens `share_file` with `application/zip` (no folder picker).
+  `AddEntryForm` takes `mobile` and shows **Take photo** (`pick_media_source('camera')`)
+  and **Add photos** (`pick_media_source('gallery')`) feeding the same inspect/dedupe/EXIF
+  draft flow; desktop keeps the dialog picker. `app.css` adds a ≤700px single-column
+  responsive layout for phone widths. Desktop flows remain unchanged.
 
 ## Testing strategy
 
@@ -475,22 +563,30 @@ Vite + TypeScript in `apps/app/src`.
   PDF, oversized manifest rejection, missing paths and build_manifest validation. The
   PDF writer uses `image::RgbImage` test fixtures and `flate2` deterministic
   compression.
-- App Rust tests (`apps/app/src-tauri/src/session.rs`, `views.rs`, `media.rs` and
-  `tests/acceptance.rs`) cover the session gate, tamper-while-open, malformed payload,
-  media import/EXIF/bytes-untouched, payload-derived views, read-only search/media,
-  reminders, `export_evidence_pack` success/reproducibility/read-only refusal/no-folder,
-  existing-target/invalid-date/missing-parent/no-vault errors and `ExportSummaryView`
-  camelCase serialization, as well as the end-to-end backend acceptance flow including
-  two reproducible exports verified by `verify_pack`.
-- Frontend Vitest + Testing Library tests cover API argument marshalling, verification
-  banner (entry and vault-level failures), vault gate/dialog rejection, timeline
-  filters, entry detail photo loading/errors/stale responses, add-entry EXIF
-  prefill/timezone wording/duplicate-picker guards, timezone/DST timestamp helpers,
-  rooms/search panels (search-race guard), reminders, deployment notifications, App
-  tab wiring including read-only states, export date/directory flow, cancel no-op,
-  error refresh to read-only, re-verify notice clearing (success, failed snapshot and
-  error), tab-switch notice clearing, EXIF/GPS metadata hint, `localDateString` and
-  `pickExportDirectory`.
+- App Rust tests (`apps/app/src-tauri/src/session.rs`, `views.rs`, `media.rs`,
+  `archive.rs`, `mobile.rs` and `tests/acceptance.rs`) cover the session gate,
+  tamper-while-open, malformed payload, media import/EXIF/bytes-untouched,
+  payload-derived views, read-only search/media, reminders, `export_evidence_pack`
+  success/reproducibility/read-only refusal/no-folder, existing-target/invalid-date/
+  missing-parent/no-vault errors, `ExportSummaryView`/`VaultCopyView`/
+  `ShareExportView` camelCase serialization, stored ZIP CRC/format/determinism/
+  traversal/symlink/cleanup, live-vault create/open/import atomicity/tampered read-only
+  import/export-copy bytes, gated pack ZIP export verified with `verify_pack`, and
+  `PlatformInfo`/app-path/cache-file validation/desktop fail-closed mobile errors, as
+  well as the end-to-end backend acceptance flow including two reproducible exports
+  verified by `verify_pack`.
+- Frontend Vitest + Testing Library tests cover API argument marshalling (including
+  mobile commands), verification banner (entry and vault-level failures), vault gate/
+  dialog rejection, timeline filters, entry detail photo loading/errors/stale responses,
+  add-entry EXIF prefill/timezone wording/duplicate-picker guards and mobile
+  Take photo/Add photos buttons, timezone/DST timestamp helpers, rooms/search panels
+  (search-race guard), reminders, deployment notifications, Android scheduled
+  reminder ids/sync/cancel/permission/error handling, App tab wiring including
+  read-only states, export date/directory flow, cancel no-op, error refresh to
+  read-only, re-verify notice clearing (success, failed snapshot and error), tab-switch
+  notice clearing, EXIF/GPS metadata hint, `localDateString`, `pickExportDirectory`,
+  and mobile gate/auto-open/create/import confirmation/export vault copy/evidence-pack
+  ZIP share/close flows.
 - CLI integration tests invoke the built binary for `verify-vault` and `verify-pack`:
   `verify-pack` clean output/exit 0, tampered media/manifest/PDF (including missing
   manifest) output and exit 1, missing/non-directory paths exit 2 with stderr;
@@ -501,8 +597,11 @@ Vite + TypeScript in `apps/app/src`.
 - `docs/manual-test-m2.md` is the scripted desktop smoke/tamper walkthrough;
   `docs/manual-test-m3.md` covers evidence-pack export, PDF inspection, CLI
   verification/tamper cases, reproducibility, read-only export refusal, cancel/error
-  behavior and empty-vault export.
-- CI runs `just check` on Linux; Android/Windows builds added in later milestones.
+  behavior and empty-vault export; `docs/manual-test-m4.md` covers the Android build,
+  permissions/offline audit, mobile walkthrough, reminder notifications, vault/pack
+  transfer and tamper checks.
+- CI runs `just check` on Linux (`just check` recipes are unchanged by M4);
+  Android/Windows builds are documented/done locally.
 
 ## Dependencies
 
@@ -513,5 +612,8 @@ previews only; later 0.25.x requires Rust 1.85 while the workspace MSRV is 1.80)
 plugins), Svelte 5, Vite, TypeScript. The PDF writer is a small pure-Rust module in
 `crates/evidence/src/pdf.rs` instead of `printpdf` so every object, metadata field and
 stream byte is deterministic and inspectable; no frontend or app-backend crates were
-added for M3 beyond the path dependency on `tenant-evidence-evidence`. Any additional
-dependency requires a new decision/ADR.
+added for M3 beyond the path dependency on `tenant-evidence-evidence`. M4 adds no new
+Cargo or npm dependencies: the Android integration is a local Kotlin plugin using the
+annotation API already in `tauri-android`, and evidence-pack ZIP sharing uses the
+dependency-free stored ZIP writer in `apps/app/src-tauri/src/archive.rs` (ADR 0008).
+Any additional dependency requires a new decision/ADR.

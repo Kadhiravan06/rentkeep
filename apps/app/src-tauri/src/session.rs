@@ -319,8 +319,23 @@ impl Session {
             let _ = fs::remove_file(&temp);
             return Err(err);
         }
-        let prepared = (|| -> Result<(OpenVault, VaultSnapshot), AppError> {
+        let prepared = (|| -> Result<(), AppError> {
             let vault = Vault::open(&temp)?;
+            vault.verify()?;
+            // Drop the connection before renaming: an SQLite connection kept
+            // open on the temporary path degrades to read-only on later writes.
+            Ok(())
+        })();
+        if let Err(err) = prepared {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+        if let Err(err) = fs::rename(&temp, &live) {
+            let _ = fs::remove_file(&temp);
+            return Err(err.into());
+        }
+        let reopened = (|| -> Result<(OpenVault, VaultSnapshot), AppError> {
+            let vault = Vault::open(&live)?;
             let verification = vault.verify()?;
             let candidate = OpenVault {
                 vault,
@@ -330,19 +345,16 @@ impl Session {
             let snapshot = Self::snapshot_of(&candidate)?;
             Ok((candidate, snapshot))
         })();
-        let (candidate, snapshot) = match prepared {
-            Ok(value) => value,
-            Err(err) => {
-                let _ = fs::remove_file(&temp);
-                return Err(err);
+        match reopened {
+            Ok((candidate, snapshot)) => {
+                self.open = Some(candidate);
+                Ok(snapshot)
             }
-        };
-        if let Err(err) = fs::rename(&temp, &live) {
-            let _ = fs::remove_file(&temp);
-            return Err(err.into());
+            Err(err) => {
+                self.open = None;
+                Err(err)
+            }
         }
-        self.open = Some(candidate);
-        Ok(snapshot)
     }
 
     /// Copy the open app-private live vault into `share_dir` for explicit sharing.
@@ -425,13 +437,14 @@ impl Session {
         })?;
         let result = (|| -> Result<ShareExportView, AppError> {
             let summary = tenant_evidence_evidence::write_pack(&open.vault, export_date, &staging)?;
-            let pack_dir = staging.join(tenant_evidence_evidence::pack_dir_name(export_date));
             let archive_filename = format!(
                 "{}.zip",
                 tenant_evidence_evidence::pack_dir_name(export_date)
             );
             let archive_path = share_dir.join(&archive_filename);
-            zip_directory(&pack_dir, &archive_path)?;
+            // Zip the staging parent so the archive keeps the `evidence-pack-<date>/`
+            // folder and extracts to a directory that `verify-pack` accepts directly.
+            zip_directory(&staging, &archive_path)?;
             Ok(ShareExportView {
                 archive_path: archive_path.to_string_lossy().into_owned(),
                 archive_filename,
@@ -1893,6 +1906,19 @@ mod tests {
         assert_eq!(std::fs::read(&live).unwrap(), candidate_bytes);
         assert_no_temp_files(data.path());
 
+        // Regression: the imported live vault must stay writable in the same
+        // session. On Android an SQLite connection kept open on the temporary
+        // path across the rename degrades to "attempt to write a readonly
+        // database", so the live path must be reopened after the rename.
+        let snapshot = session
+            .append_entry(input("note", "After import", vec![]), 7_000)
+            .unwrap();
+        assert_eq!(snapshot.info.entry_count, 2);
+        assert_eq!(snapshot.entries[1].title, "After import");
+        assert!(snapshot.info.verification.ok);
+        assert!(!snapshot.info.read_only);
+        assert_no_temp_files(data.path());
+
         // A valid-but-tampered vault imports as-is and opens read-only.
         let tampered = incoming.path().join("tampered.sqlite3");
         std::fs::copy(&candidate, &tampered).unwrap();
@@ -2024,8 +2050,10 @@ mod tests {
         assert_no_temp_files(work_root.path());
 
         let extracted_root = tempfile::tempdir().unwrap();
+        extract_stored_zip(&std::fs::read(archive).unwrap(), extracted_root.path());
         let extracted = extracted_root.path().join("evidence-pack-2026-12-25");
-        extract_stored_zip(&std::fs::read(archive).unwrap(), &extracted);
+        assert!(extracted.join("manifest.json").is_file());
+        assert!(extracted.join("evidence-pack.pdf").is_file());
         let report = tenant_evidence_evidence::verify_pack(&extracted).unwrap();
         assert!(report.ok, "pack failed: {:?}", report.first_failure);
         assert_eq!(report.entries_checked, 1);
